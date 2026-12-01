@@ -117,6 +117,8 @@ jobs:
 
       - name: Package
         env:
+          # linuxdeploy's bundled strip can fail on modern ELF .relr.dyn sections.
+          NO_STRIP: ${{ runner.os == 'Linux' && 'true' || '' }}
           DRIFTLEAF_MAC_AUTO_UPDATE: ${{ vars.DRIFTLEAF_MAC_AUTO_UPDATE }}
           # Empty/unset until an updater signing key and feed are provisioned — the
           # build then simply reports updates as manual, same as every build so far.
