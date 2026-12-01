@@ -12,9 +12,20 @@ export interface AppSettings {
   checkUpdatesAutomatically: boolean;
   // Lock the branch after this many minutes without keyboard or pointer input. 0 = never.
   autoLockMinutes: number;
+  // Number of previous note saves to keep. 0 disables version history.
+  noteHistoryLimit: number;
+  // Days before Trash is automatically purged.
+  trashRetentionDays: number;
 }
 
 export const AUTO_LOCK_MINUTES_OPTIONS = [0, 1, 5, 15, 30, 60] as const;
+export const TRASH_RETENTION_DAYS_OPTIONS = [7, 14, 30, 60, 90, 180, 365] as const;
+export const NOTE_HISTORY_LIMIT_MAX = 100;
+
+export interface NoteVersion {
+  id: string;
+  createdAt: number;
+}
 
 export type Theme =
   | "system"
@@ -181,8 +192,8 @@ export interface NoteMeta {
   updatedAt: number;
 }
 
-// A deleted note or database, held in Trash until `expiresAt` (see TRASH_RETENTION_MS in
-// src/main/vault.ts). `folderPath` is where it will go back to if restored.
+// A deleted note or database, held in Trash until `expiresAt` under the configured retention
+// period. `folderPath` is where it will go back to if restored.
 export interface TrashItem {
   kind: "note" | "database";
   id: string;
@@ -319,6 +330,8 @@ export interface DriftleafApi {
     listFolders(): Promise<string[]>;
     read(id: string): Promise<string>;
     write(id: string, content: string): Promise<void>;
+    listVersions(id: string): Promise<NoteVersion[]>;
+    restoreVersion(id: string, versionId: string): Promise<void>;
     create(folderPath: string, title: string): Promise<NoteMeta>;
     rename(id: string, title: string): Promise<void>;
     remove(id: string): Promise<void>;
@@ -444,6 +457,8 @@ export const IPC_CHANNELS = {
   notesListFolders: "notes:listFolders",
   notesRead: "notes:read",
   notesWrite: "notes:write",
+  notesListVersions: "notes:listVersions",
+  notesRestoreVersion: "notes:restoreVersion",
   notesCreate: "notes:create",
   notesRename: "notes:rename",
   notesRemove: "notes:remove",

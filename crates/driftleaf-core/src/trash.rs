@@ -18,7 +18,8 @@ use crate::{decrypt, mutation::validate_folder_path, mutation::Branch};
 use serde_json::{json, Value};
 use std::{collections::HashSet, fs, path::PathBuf};
 
-pub const TRASH_RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+pub const DEFAULT_TRASH_RETENTION_DAYS: u64 = 30;
+pub const TRASH_RETENTION_MS: u64 = DEFAULT_TRASH_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 
 /// One trashed database and the databases its relation properties point at, in the order
 /// the properties list them (the reference implementation's Set keeps insertion order, and
@@ -37,11 +38,12 @@ fn deleted_at(entry: &Value) -> f64 {
     entry["deletedAt"].as_f64().unwrap_or(0.0)
 }
 
-fn expires_at(entry: &Value) -> Value {
+fn expires_at(entry: &Value, retention_days: u64) -> Value {
+    let retention_ms = retention_days * 24 * 60 * 60 * 1000;
     // Stays an integer whenever deletedAt is one, so it serializes the way JS prints it.
     match entry["deletedAt"].as_u64() {
-        Some(at) => json!(at + TRASH_RETENTION_MS),
-        None => json!(deleted_at(entry) + TRASH_RETENTION_MS as f64),
+        Some(at) => json!(at + retention_ms),
+        None => json!(deleted_at(entry) + retention_ms as f64),
     }
 }
 
@@ -127,6 +129,10 @@ impl Branch {
     /// Mirrors listTrash(): `{ kind, id, title, folderPath, deletedAt, expiresAt }`, most
     /// recently deleted first (a stable sort, so equal timestamps keep manifest order).
     pub fn list_trash(&self) -> Value {
+        self.list_trash_with_retention_days(DEFAULT_TRASH_RETENTION_DAYS)
+    }
+
+    pub fn list_trash_with_retention_days(&self, retention_days: u64) -> Value {
         let mut items: Vec<Value> = self
             .trash()
             .iter()
@@ -137,7 +143,7 @@ impl Branch {
                     "title": entry["meta"]["title"],
                     "folderPath": entry["meta"]["folderPath"],
                     "deletedAt": entry["deletedAt"],
-                    "expiresAt": expires_at(entry),
+                    "expiresAt": expires_at(entry, retention_days),
                 })
             })
             .collect();
@@ -286,6 +292,15 @@ impl Branch {
             if let Err(err) = removed {
                 first_error.get_or_insert(err);
             }
+            if entry["kind"] == "note" {
+                if let Ok(history_path) = self.note_history_path(entry_id(entry)) {
+                    if let Err(error) = fs::remove_dir_all(history_path) {
+                        if error.kind() != std::io::ErrorKind::NotFound {
+                            first_error.get_or_insert(error.to_string());
+                        }
+                    }
+                }
+            }
         }
         match first_error {
             Some(err) => Err(err),
@@ -315,8 +330,17 @@ impl Branch {
     /// that a not-yet-expired trashed database still links to is kept until that one
     /// expires too (see assert_not_linked_from_trash).
     pub fn purge_expired_trash(&mut self, now_ms: u64) -> Result<usize, String> {
+        self.purge_expired_trash_with_retention_days(now_ms, DEFAULT_TRASH_RETENTION_DAYS)
+    }
+
+    pub fn purge_expired_trash_with_retention_days(
+        &mut self,
+        now_ms: u64,
+        retention_days: u64,
+    ) -> Result<usize, String> {
         let now = now_ms as f64;
-        let expired = |entry: &Value| deleted_at(entry) + TRASH_RETENTION_MS as f64 <= now;
+        let retention_ms = (retention_days * 24 * 60 * 60 * 1000) as f64;
+        let expired = |entry: &Value| deleted_at(entry) + retention_ms <= now;
         if !self.trash().iter().any(expired) {
             return Ok(0);
         }
@@ -646,6 +670,59 @@ mod tests {
         branch.restore_trash_item("note", &note).unwrap();
         assert!(branch.read_canvas().as_array().unwrap().is_empty());
         assert!(root.join(DRIFTLEAF_DIR).join("manifest.enc").exists());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn configurable_retention_purges_note_versions_with_the_note() {
+        let root = temp_root("retention");
+        let mut branch = legacy_key_branch(&root);
+        let note = id_of(&branch.create_note("", "History").unwrap());
+        branch.write_note_with_history(&note, "first", 2).unwrap();
+        branch.write_note_with_history(&note, "second", 2).unwrap();
+        let history = branch.note_history_path(&note).unwrap();
+        assert!(history.exists());
+        branch.delete_note(&note).unwrap();
+        let deleted_at = branch.trash()[0]["deletedAt"].as_u64().unwrap();
+        assert_eq!(
+            branch.list_trash_with_retention_days(7)[0]["expiresAt"].as_u64(),
+            Some(deleted_at + 7 * 24 * 60 * 60 * 1000),
+        );
+        assert_eq!(
+            branch
+                .purge_expired_trash_with_retention_days(deleted_at + 8 * 24 * 60 * 60 * 1000, 7)
+                .unwrap(),
+            1,
+        );
+        assert!(!history.exists());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn note_versions_are_bounded_and_restorable() {
+        let root = temp_root("history");
+        let mut branch = legacy_key_branch(&root);
+        let note = id_of(&branch.create_note("", "History").unwrap());
+        branch.write_note_with_history(&note, "first", 2).unwrap();
+        branch.write_note_with_history(&note, "second", 2).unwrap();
+        branch.write_note_with_history(&note, "third", 2).unwrap();
+        let versions = branch.list_note_versions(&note).unwrap();
+        assert_eq!(versions.as_array().unwrap().len(), 2);
+        let latest = versions[0]["id"].as_str().unwrap();
+        assert_eq!(
+            String::from_utf8(decrypt(
+                &fs::read(branch.note_history_path(&note).unwrap().join(latest)).unwrap(),
+                &branch.key,
+            ).unwrap().to_vec()).unwrap(),
+            "second",
+        );
+        let restored = branch
+            .restore_note_version(&note, latest, 2)
+            .unwrap();
+        assert_eq!(restored, "second");
+        assert_eq!(branch.read_note(&note).unwrap(), "second");
+        branch.write_note_with_history(&note, "disabled", 0).unwrap();
+        assert!(branch.list_note_versions(&note).unwrap().as_array().unwrap().is_empty());
         fs::remove_dir_all(&root).ok();
     }
 }

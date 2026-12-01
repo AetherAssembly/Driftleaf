@@ -289,7 +289,10 @@ impl Service {
             }
             "vault.unlock" => {
                 let passphrase = text(args, 1)?.to_string();
-                self.start_session(text(args, 0)?, false, |root| unlock_branch(root, &passphrase))
+                let retention_days = self.settings.read()["trashRetentionDays"].as_u64().unwrap_or(30);
+                self.start_session(text(args, 0)?, false, |root| {
+                    unlock_branch(root, &passphrase, retention_days)
+                })
             }
             "vault.hasPassphrase" => Ok(json!(branch_has_passphrase(Path::new(text(args, 0)?))?)),
             "vault.lock" => {
@@ -338,16 +341,35 @@ impl Service {
             }
             "notes.listFolders" => Ok(json!(self.branch()?.list_folders())),
             "notes.read" => Ok(json!(read_live_note(self.branch()?, text(args, 0)?)?)),
+            "notes.listVersions" => self.branch()?.list_note_versions(text(args, 0)?),
             "notes.write" => {
                 let (id, content) = (text(args, 0)?, text(args, 1)?);
+                let history_limit = self.settings.read()["noteHistoryLimit"].as_u64().unwrap_or(10) as usize;
                 let session = self.session_mut()?;
-                session.branch.write_note(id, content)?;
+                session.branch.write_note_with_history(id, content, history_limit)?;
                 if let Some(meta) = note_meta(&session.branch, id) {
                     session.index.reindex_note(
                         id,
                         meta["title"].as_str().unwrap_or_default(),
                         meta["folderPath"].as_str().unwrap_or_default(),
                         content,
+                    )?;
+                }
+                Ok(Value::Null)
+            }
+            "notes.restoreVersion" => {
+                let (id, version_id) = (text(args, 0)?, text(args, 1)?);
+                let history_limit = self.settings.read()["noteHistoryLimit"].as_u64().unwrap_or(10) as usize;
+                let session = self.session_mut()?;
+                let content = session
+                    .branch
+                    .restore_note_version(id, version_id, history_limit)?;
+                if let Some(meta) = note_meta(&session.branch, id) {
+                    session.index.reindex_note(
+                        id,
+                        meta["title"].as_str().unwrap_or_default(),
+                        meta["folderPath"].as_str().unwrap_or_default(),
+                        &content,
                     )?;
                 }
                 Ok(Value::Null)
@@ -461,7 +483,10 @@ impl Service {
             },
 
             // ---- trash ----
-            "trash.list" => Ok(self.branch()?.list_trash()),
+            "trash.list" => {
+                let retention_days = self.settings.read()["trashRetentionDays"].as_u64().unwrap_or(30);
+                Ok(self.branch()?.list_trash_with_retention_days(retention_days))
+            }
             "trash.restore" | "trash.purge" => {
                 let (kind, id) = (text(args, 0)?, text(args, 1)?);
                 if kind != "note" && kind != "database" {

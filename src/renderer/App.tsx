@@ -1,5 +1,5 @@
 import { draftWrites } from "./lib/draft-writes";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { UnlockScreen } from "./components/UnlockScreen";
 import { Sidebar } from "./components/Sidebar";
 import { Editor } from "./components/Editor";
@@ -8,7 +8,6 @@ import { MoveNoteModal } from "./components/MoveNoteModal";
 import { WelcomeModal } from "./components/WelcomeModal";
 import { QuickCapture } from "./components/QuickCapture";
 import { VaultToolsModal } from "./components/VaultToolsModal";
-import { DatabaseView } from "./components/DatabaseView";
 import { GraphView } from "./components/GraphView";
 import { CommandPalette, type Command } from "./components/CommandPalette";
 import { ExtensionsModal } from "./components/ExtensionsModal";
@@ -37,6 +36,10 @@ import type {
 } from "../shared/ipc";
 import { DEFAULT_BRANCH_PERSONALIZATION } from "../shared/personalization";
 import { validateCustomCss } from "../shared/theme-customization";
+
+const DatabaseView = lazy(() =>
+  import("./components/DatabaseView").then((module) => ({ default: module.DatabaseView })),
+);
 
 const WELCOMED_KEY = "driftleaf:welcomed";
 const DAILY_FOLDER = "Daily";
@@ -202,6 +205,8 @@ export default function App() {
     typewriterScrolling: false,
     autoLockMinutes: 0,
     checkUpdatesAutomatically: true,
+    noteHistoryLimit: 10,
+    trashRetentionDays: 30,
   });
   const [personalization, setPersonalization] = useState<BranchPersonalization>(
     DEFAULT_BRANCH_PERSONALIZATION,
@@ -556,6 +561,15 @@ export default function App() {
   function handleContentChange(next: string) {
     setContent(next);
     if (selectedNote) scheduleSave(selectedNote.id, next);
+  }
+
+  async function handleRestoreNoteVersion(versionId: string) {
+    if (!selectedNote || !(await flushPendingWrites())) {
+      throw new Error("Save the current changes before restoring a version.");
+    }
+    await window.driftleaf.notes.restoreVersion(selectedNote.id, versionId);
+    setContent(await window.driftleaf.notes.read(selectedNote.id));
+    setSaveStatus("saved");
   }
 
   function handleRenameTitle(title: string) {
@@ -1131,17 +1145,19 @@ export default function App() {
             onOpenDatabase={openDatabase}
           />
         ) : selectedDatabaseId ? (
-          <DatabaseView
-            key={selectedDatabaseId}
-            databaseId={selectedDatabaseId}
-            onRenamed={(meta) =>
-              setDatabases((current) => current.map((database) => database.id === meta.id ? meta : database))
-            }
-            onDeleted={() => {
-              setSelectedDatabaseId(null);
-              void refreshVaultState();
-            }}
-          />
+          <Suspense fallback={<div className="main__empty">Loading database...</div>}>
+            <DatabaseView
+              key={selectedDatabaseId}
+              databaseId={selectedDatabaseId}
+              onRenamed={(meta) =>
+                setDatabases((current) => current.map((database) => database.id === meta.id ? meta : database))
+              }
+              onDeleted={() => {
+                setSelectedDatabaseId(null);
+                void refreshVaultState();
+              }}
+            />
+          </Suspense>
         ) : selectedNote ? (
           <Editor
             note={selectedNote}
@@ -1154,6 +1170,7 @@ export default function App() {
             fontSizePx={settings.editorFontSizePx}
             typewriterMode={settings.typewriterScrolling}
             onChange={handleContentChange}
+            onRestoreVersion={handleRestoreNoteVersion}
             onRenameTitle={handleRenameTitle}
             onDelete={() => void handleDeleteNote()}
             onNotify={showToast}

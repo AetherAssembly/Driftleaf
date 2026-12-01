@@ -235,7 +235,12 @@ export function createDriftleafService(host: ServiceHost): DriftleafService {
       ),
       unlock: serializedCommand((rootPath: string, passphrase: string) =>
         startSession(rootPath, false, async (canonicalPath) => {
-          const { vault, recovery } = await vaultModule.unlockVault(canonicalPath, passphrase);
+          const settings = await host.settings.readSettings();
+          const { vault, recovery } = await vaultModule.unlockVault(
+            canonicalPath,
+            passphrase,
+            settings.trashRetentionDays,
+          );
           return { vault, result: recovery };
         }),
       ),
@@ -290,7 +295,10 @@ export function createDriftleafService(host: ServiceHost): DriftleafService {
       ),
     },
     trash: {
-      list: serializedCommand(() => vaultModule.listTrash(requireVault())),
+      list: serializedCommand(async () => {
+        const settings = await host.settings.readSettings();
+        return vaultModule.listTrash(requireVault(), settings.trashRetentionDays);
+      }),
       restore: serializedCommand(async (kind: TrashItem["kind"], id: string) => {
         if (kind !== "note" && kind !== "database") throw new Error("Unknown Trash item type");
         const vault = requireVault();
@@ -364,8 +372,22 @@ export function createDriftleafService(host: ServiceHost): DriftleafService {
       read: serializedCommand((id: string) => vaultModule.readNote(requireVault(), id)),
       write: serializedCommand(async (id: string, content: string) => {
         const vault = requireVault();
-        await vaultModule.writeNote(vault, id, content);
+        const settings = await host.settings.readSettings();
+        await vaultModule.writeNote(vault, id, content, settings.noteHistoryLimit);
         const meta = vaultModule.listNotes(vault).find((n) => n.id === id);
+        if (meta && session.index) searchModule.reindexNote(session.index, meta, content);
+      }),
+      listVersions: serializedCommand((id: string) => vaultModule.listNoteVersions(requireVault(), id)),
+      restoreVersion: serializedCommand(async (id: string, versionId: string) => {
+        const vault = requireVault();
+        const settings = await host.settings.readSettings();
+        const content = await vaultModule.restoreNoteVersion(
+          vault,
+          id,
+          versionId,
+          settings.noteHistoryLimit,
+        );
+        const meta = vaultModule.listNotes(vault).find((note) => note.id === id);
         if (meta && session.index) searchModule.reindexNote(session.index, meta, content);
       }),
       create: serializedCommand(async (folderPath: string, title: string) => {

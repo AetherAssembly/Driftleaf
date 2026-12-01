@@ -76,6 +76,12 @@ impl Snapshot {
     }
     pub fn read_database(&self, id: &str) -> Result<Value, String> {
         self.member("databases", id)?;
-        parse(&self.read_encrypted(&self.root.join(".driftleaf").join(format!("{id}.db.enc")))?)
+        let plaintext = self
+            .read_encrypted(&self.root.join(".driftleaf").join(format!("{id}.db.enc")))?;
+        let mut data = parse(&plaintext)?;
+        if let Some(object) = data.as_object_mut() {
+            object.remove("header");
+        }
+        Ok(data)
     }
 }

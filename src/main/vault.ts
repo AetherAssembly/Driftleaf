@@ -18,6 +18,7 @@ import {
   readdir,
   stat,
 } from "node:fs/promises";
+import type { Dirent } from "node:fs";
 import path from "node:path";
 import AdmZip from "adm-zip";
 import {
@@ -52,6 +53,7 @@ import type {
   DatabasePropertyType,
   DatabaseRow,
   DatabaseViewDefinition,
+  NoteVersion,
   TrashItem,
   VaultHealthCheck,
   VaultHealthReport,
@@ -80,7 +82,7 @@ metadata, not the on-disk folder structure. Right-click a folder to rename or de
 right-click a note to move it.
 
 Deleted notes and databases go to **Trash** in the sidebar, where you can restore
-them for 30 days before they are removed for good.
+them until the configured retention period expires.
 
 ## Markdown
 
@@ -308,7 +310,11 @@ function clearRelationToRow(
 }
 
 async function writeDatabaseData(vault: Vault, data: DatabaseData): Promise<void> {
-  const payload = encrypt(Buffer.from(JSON.stringify(data), "utf-8"), vault.key);
+  const selfDescribing = {
+    ...data,
+    header: { format: "driftleaf-database", version: 1, id: data.meta.id, meta: data.meta },
+  };
+  const payload = encrypt(Buffer.from(JSON.stringify(selfDescribing), "utf-8"), vault.key);
   await writeFileAtomic(databasePath(vault, data.meta.id), packPayload(payload));
 }
 
@@ -337,7 +343,8 @@ export async function readDatabase(vault: Vault, id: string): Promise<DatabaseDa
   ) {
     throw new Error(`Database data is invalid: ${meta.title}`);
   }
-  const data = parsed as DatabaseData;
+  const data = { ...(parsed as DatabaseData & { header?: unknown }) };
+  delete data.header;
   validateDatabaseProperties(data.properties);
   validateDatabaseRows(data.properties, data.rows);
   const views = data.views ?? [{ id: "table", name: "Table", type: "table" as const }];
@@ -602,6 +609,7 @@ type TrashEntry =
   | { kind: "database"; meta: DatabaseMeta; deletedAt: number };
 
 export const TRASH_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const DEFAULT_NOTE_HISTORY_LIMIT = 10;
 
 interface Manifest {
   notes: NoteMeta[];
@@ -916,6 +924,11 @@ function notePath(rootPath: string, note: Pick<NoteMeta, "id">): string {
   return path.join(rootPath, DRIFTLEAF_DIR, "notes", `${note.id}.enc`);
 }
 
+function noteHistoryPath(rootPath: string, id: string): string {
+  if (!/^[0-9a-f-]{36}$/i.test(id)) throw new Error("Invalid note ID");
+  return path.join(rootPath, DRIFTLEAF_DIR, "history", id);
+}
+
 function legacyNotePath(
   rootPath: string,
   note: Pick<NoteMeta, "folderPath" | "fileName">,
@@ -1180,17 +1193,70 @@ export async function updatePersonalization(
 }
 
 async function readManifest(rootPath: string, key: Buffer): Promise<Manifest> {
+  let encrypted: Buffer;
   try {
-    const encrypted = await readFile(manifestPath(rootPath));
-    const plaintext = decrypt(unpackPayload(encrypted), key).toString("utf-8");
-    return parseManifest(JSON.parse(plaintext) as unknown);
+    encrypted = await readFile(manifestPath(rootPath));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      throw new Error("Encrypted branch index is damaged or cannot be decrypted", { cause: error });
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    try {
+      const raw = await readFile(legacyManifestPath(rootPath), "utf-8");
+      try {
+        return parseManifest(JSON.parse(raw) as unknown);
+      } catch {
+        return recoverManifestFromDatabases(rootPath, key);
+      }
+    } catch (legacyError) {
+      if ((legacyError as NodeJS.ErrnoException).code !== "ENOENT") throw legacyError;
+      return recoverManifestFromDatabases(rootPath, key);
     }
   }
-  const raw = await readFile(legacyManifestPath(rootPath), "utf-8");
-  return parseManifest(JSON.parse(raw) as unknown);
+  try {
+    const plaintext = decrypt(unpackPayload(encrypted), key).toString("utf-8");
+    return parseManifest(JSON.parse(plaintext) as unknown);
+  } catch {
+    return recoverManifestFromDatabases(rootPath, key);
+  }
+}
+
+async function recoverManifestFromDatabases(rootPath: string, key: Buffer): Promise<Manifest> {
+  const directory = path.join(rootPath, DRIFTLEAF_DIR);
+  const databases: DatabaseMeta[] = [];
+  let entries: Dirent[];
+  try {
+    entries = await readdir(directory, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") entries = [];
+    else throw error;
+  }
+  for (const entry of entries) {
+    const match = /^([0-9a-f-]{36})\.db\.enc$/i.exec(entry.name);
+    if (!entry.isFile() || !match) continue;
+    try {
+      const encrypted = await readFile(path.join(directory, entry.name));
+      const parsed: unknown = JSON.parse(decrypt(unpackPayload(encrypted), key).toString("utf-8"));
+      if (!parsed || typeof parsed !== "object") continue;
+      const object = parsed as { header?: { format?: string; version?: number; id?: string; meta?: unknown }; meta?: unknown };
+      const header = object.header;
+      const meta =
+        header?.format === "driftleaf-database" && header.version === 1 && header.id === match[1]
+          ? header.meta
+          : object.meta;
+      if (validDatabaseMeta(meta) && meta.id.toLowerCase() === match[1].toLowerCase()) {
+        databases.push(meta);
+      }
+    } catch {
+      // An unreadable database cannot safely be indexed; leave it for the health check.
+    }
+  }
+  return {
+    notes: [],
+    folders: [],
+    databases,
+    extensions: [],
+    canvasItems: [],
+    trash: [],
+    attachments: [],
+  };
 }
 
 async function readManifestStrict(rootPath: string, key: Buffer): Promise<Manifest> {
@@ -1287,7 +1353,11 @@ export interface UnlockResult {
   recovery: VaultRecoveryReport;
 }
 
-export async function unlockVault(rootPath: string, passphrase: string): Promise<UnlockResult> {
+export async function unlockVault(
+  rootPath: string,
+  passphrase: string,
+  retentionDays = 30,
+): Promise<UnlockResult> {
   const config = await readVaultConfig(rootPath, "Branch");
   const key = await dataKeyFromConfig(config, passphrase);
 
@@ -1310,7 +1380,7 @@ export async function unlockVault(rootPath: string, passphrase: string): Promise
   await rm(legacyManifestPath(rootPath), { force: true });
   // Best effort: a failed retention sweep must never stop a branch from opening. Anything
   // it could not remove is simply still in Trash next time.
-  await purgeExpiredTrash(vault).catch((error: unknown) => {
+  await purgeExpiredTrash(vault, Date.now(), retentionDays).catch((error: unknown) => {
     console.error("Could not clear expired trash:", error);
   });
   return { vault, recovery };
@@ -1911,7 +1981,8 @@ function validTrashEntry(value: unknown): value is TrashEntry {
   return entry.kind === "database" && validDatabaseMeta(entry.meta);
 }
 
-export function listTrash(vault: Vault): TrashItem[] {
+export function listTrash(vault: Vault, retentionDays = 30): TrashItem[] {
+  const retentionMs = retentionDays * 24 * 60 * 60 * 1000;
   return trashFor(vault)
     .map((entry) => ({
       kind: entry.kind,
@@ -1919,7 +1990,7 @@ export function listTrash(vault: Vault): TrashItem[] {
       title: entry.meta.title,
       folderPath: entry.meta.folderPath,
       deletedAt: entry.deletedAt,
-      expiresAt: entry.deletedAt + TRASH_RETENTION_MS,
+      expiresAt: entry.deletedAt + retentionMs,
     }))
     .sort((a, b) => b.deletedAt - a.deletedAt);
 }
@@ -2032,14 +2103,17 @@ async function purgeTrashEntries(
     throw error;
   }
   await Promise.all(
-    purged.map((entry) =>
-      rm(
+    purged.map(async (entry) => {
+      await rm(
         entry.kind === "note"
           ? notePath(vault.rootPath, entry.meta)
           : databasePath(vault, entry.meta.id),
         { force: true },
-      ),
-    ),
+      );
+      if (entry.kind === "note") {
+        await rm(noteHistoryPath(vault.rootPath, entry.meta.id), { recursive: true, force: true });
+      }
+    }),
   );
   return purged.length;
 }
@@ -2063,8 +2137,13 @@ export function emptyTrash(vault: Vault): Promise<number> {
 
 // Retention sweep, run on unlock. A database that a not-yet-expired trashed database still
 // links to is kept until that one expires too (see assertNotLinkedFromTrash).
-export async function purgeExpiredTrash(vault: Vault, now = Date.now()): Promise<number> {
-  const expired = (entry: TrashEntry) => entry.deletedAt + TRASH_RETENTION_MS <= now;
+export async function purgeExpiredTrash(
+  vault: Vault,
+  now = Date.now(),
+  retentionDays = 30,
+): Promise<number> {
+  const retentionMs = retentionDays * 24 * 60 * 60 * 1000;
+  const expired = (entry: TrashEntry) => entry.deletedAt + retentionMs <= now;
   const trash = trashFor(vault);
   if (!trash.some(expired)) return 0;
   const keptIds = new Set(
@@ -2430,13 +2509,98 @@ export async function readNote(vault: Vault, id: string): Promise<string> {
   }
 }
 
+export async function listNoteVersions(vault: Vault, id: string): Promise<NoteVersion[]> {
+  if (!vault.manifest.notes.some((note) => note.id === id)) throw new Error(`Note not found: ${id}`);
+  const directory = noteHistoryPath(vault.rootPath, id);
+  let entries;
+  try {
+    entries = await readdir(directory, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+  return entries
+    .filter((entry) => entry.isFile() && /^\d{1,16}-[0-9a-f-]{36}\.enc$/i.test(entry.name))
+    .map((entry) => ({
+      id: entry.name,
+      createdAt: Number(entry.name.slice(0, entry.name.indexOf("-"))),
+    }))
+    .sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id));
+}
+
+export async function restoreNoteVersion(
+  vault: Vault,
+  id: string,
+  versionId: string,
+  historyLimit = DEFAULT_NOTE_HISTORY_LIMIT,
+): Promise<string> {
+  if (!/^\d{1,16}-[0-9a-f-]{36}\.enc$/i.test(versionId)) {
+    throw new Error("Invalid note version ID");
+  }
+  const versions = await listNoteVersions(vault, id);
+  if (!versions.some((version) => version.id === versionId)) {
+    throw new Error("That note version is no longer available");
+  }
+  const encrypted = await readFile(path.join(noteHistoryPath(vault.rootPath, id), versionId));
+  let content: string;
+  try {
+    content = decrypt(unpackPayload(encrypted), vault.key).toString("utf-8");
+  } catch {
+    throw new Error("That note version is corrupted and cannot be restored");
+  }
+  await writeNote(vault, id, content, historyLimit);
+  return content;
+}
+
 // Note content is written before the manifest so a crash between the two leaves, at worst,
 // a manifest with a stale updatedAt — never lost content. reconcileVault() self-heals the rest.
-export async function writeNote(vault: Vault, id: string, content: string): Promise<void> {
+export async function writeNote(
+  vault: Vault,
+  id: string,
+  content: string,
+  historyLimit = DEFAULT_NOTE_HISTORY_LIMIT,
+): Promise<void> {
   const meta = vault.manifest.notes.find((n) => n.id === id);
   if (!meta) throw new Error(`Note not found: ${id}`);
+  const noteFilePath = notePath(vault.rootPath, meta);
+  const historyDirectory = noteHistoryPath(vault.rootPath, id);
+  let previous: Buffer | undefined;
+  if (historyLimit > 0) {
+    try {
+      previous = await readFile(noteFilePath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    if (previous) {
+      let previousContent: string;
+      try {
+        previousContent = decrypt(unpackPayload(previous), vault.key).toString("utf-8");
+      } catch {
+        throw new Error(`Note is corrupted and cannot be decrypted: ${id}`);
+      }
+      if (previousContent !== content && previousContent.length > 0) {
+        const versions = await listNoteVersions(vault, id);
+        const createdAt = Math.max(Date.now(), (versions[0]?.createdAt ?? 0) + 1);
+        await mkdir(historyDirectory, { recursive: true });
+        await writeFileAtomic(
+          path.join(historyDirectory, `${createdAt}-${randomUUID()}.enc`),
+          previous,
+        );
+      }
+    }
+  }
   const payload = encrypt(Buffer.from(content, "utf-8"), vault.key);
-  await writeFileAtomic(notePath(vault.rootPath, meta), packPayload(payload));
+  await writeFileAtomic(noteFilePath, packPayload(payload));
+  if (historyLimit <= 0) {
+    await rm(historyDirectory, { recursive: true, force: true });
+  } else {
+    const versions = await listNoteVersions(vault, id);
+    await Promise.all(
+      versions.slice(historyLimit).map((version) =>
+        rm(path.join(historyDirectory, version.id), { force: true }),
+      ),
+    );
+  }
   meta.updatedAt = Date.now();
   await writeManifest(vault.rootPath, vault.manifest, vault.key);
 }

@@ -379,7 +379,7 @@ export function DatabaseView({ databaseId, onDeleted, onRenamed }: DatabaseViewP
   async function deleteDatabase() {
     if (
       !window.confirm(
-        `Move the "${data?.meta.title ?? "database"}" database and all its rows to Trash? You can restore it from there for 30 days.`,
+        `Move the "${data?.meta.title ?? "database"}" database and all its rows to Trash? You can restore it during the configured retention period.`,
       )
     ) {
       return;

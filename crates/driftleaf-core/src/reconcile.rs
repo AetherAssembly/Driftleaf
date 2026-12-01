@@ -247,12 +247,16 @@ impl Branch {
 /// unlockVault(): opens the branch, reconciles it, removes the legacy plaintext manifest
 /// once the encrypted one is written, and sweeps expired Trash. Returns the open branch and
 /// the reconcile report.
-pub fn unlock_branch(root: &Path, passphrase: &str) -> Result<(Branch, Value), String> {
+pub fn unlock_branch(
+    root: &Path,
+    passphrase: &str,
+    retention_days: u64,
+) -> Result<(Branch, Value), String> {
     let mut branch = Branch::open(root, passphrase)?;
     let report = branch.reconcile()?;
     let _ = fs::remove_file(branch.root.join(DRIFTLEAF_DIR).join("manifest.json"));
     // Best effort: a failed sweep must never stop a branch from opening.
-    let _ = branch.purge_expired_trash(now_ms());
+    let _ = branch.purge_expired_trash_with_retention_days(now_ms(), retention_days);
     Ok((branch, report))
 }
 

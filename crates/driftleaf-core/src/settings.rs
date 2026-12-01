@@ -5,6 +5,8 @@ use serde_json::{json, Map, Value};
 use std::{fs, path::PathBuf};
 
 const AUTO_LOCK_MINUTES: [i64; 6] = [0, 1, 5, 15, 30, 60];
+const TRASH_RETENTION_DAYS: [i64; 7] = [7, 14, 30, 60, 90, 180, 365];
+const NOTE_HISTORY_LIMIT_MAX: i64 = 100;
 const MAX_CUSTOM_CSS_BYTES: usize = 64 * 1024;
 
 pub struct SettingsStore {
@@ -21,6 +23,8 @@ fn defaults() -> Map<String, Value> {
         "autosaveIntervalMs": 500,
         "checkUpdatesAutomatically": true,
         "autoLockMinutes": 0,
+        "noteHistoryLimit": 10,
+        "trashRetentionDays": 30,
     })
     .as_object()
     .cloned()
@@ -132,6 +136,14 @@ impl SettingsStore {
         } else {
             settings.insert("customCss".into(), json!(""));
         }
+        let history_limit = settings["noteHistoryLimit"].as_i64().unwrap_or(10).clamp(0, NOTE_HISTORY_LIMIT_MAX);
+        settings.insert("noteHistoryLimit".into(), json!(history_limit));
+        if !settings["trashRetentionDays"]
+            .as_i64()
+            .is_some_and(|days| TRASH_RETENTION_DAYS.contains(&days))
+        {
+            settings.insert("trashRetentionDays".into(), json!(30));
+        }
         Value::Object(settings)
     }
 
@@ -171,6 +183,15 @@ impl SettingsStore {
         if !auto_lock_ok {
             next.insert("autoLockMinutes".into(), json!(0));
         }
+        let history_limit = next["noteHistoryLimit"].as_i64().unwrap_or(10).clamp(0, NOTE_HISTORY_LIMIT_MAX);
+        next.insert("noteHistoryLimit".into(), json!(history_limit));
+        let retention_days = next["trashRetentionDays"].as_i64();
+        next.insert(
+            "trashRetentionDays".into(),
+            json!(retention_days
+                .filter(|days| TRASH_RETENTION_DAYS.contains(days))
+                .unwrap_or(30)),
+        );
 
         fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
         let temporary = self.dir.join(format!(".settings.json.tmp-{}", random_hex(16)));
@@ -186,7 +207,8 @@ impl SettingsStore {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_custom_css;
+    use super::{validate_custom_css, SettingsStore};
+    use serde_json::json;
 
     #[test]
     fn custom_css_blocks_resource_loading_but_allows_local_styles() {
@@ -196,5 +218,24 @@ mod tests {
         assert!(validate_custom_css(".app { background: url (https://example.test/x); }").is_err());
         assert!(validate_custom_css("/*safe*/.app { background: image-set ('x' 1x); }").is_err());
         assert!(validate_custom_css(r#".app { background: u\72l(https://example.test/x); }"#).is_err());
+    }
+
+    #[test]
+    fn retention_settings_default_and_validate() {
+        let dir = std::env::temp_dir().join(format!("driftleaf-settings-{}", crate::random_hex(8)));
+        let store = SettingsStore::new(dir.clone());
+        assert_eq!(store.read()["noteHistoryLimit"], 10);
+        assert_eq!(store.read()["trashRetentionDays"], 30);
+        let updated = store
+            .patch(&json!({ "noteHistoryLimit": 200, "trashRetentionDays": 90 }))
+            .unwrap();
+        assert_eq!(updated["noteHistoryLimit"], 100);
+        assert_eq!(updated["trashRetentionDays"], 90);
+        let updated = store
+            .patch(&json!({ "noteHistoryLimit": -1, "trashRetentionDays": 45 }))
+            .unwrap();
+        assert_eq!(updated["noteHistoryLimit"], 0);
+        assert_eq!(updated["trashRetentionDays"], 30);
+        std::fs::remove_dir_all(dir).ok();
     }
 }

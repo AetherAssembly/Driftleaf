@@ -1,9 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { Button, Input, Modal } from "@aetherAssembly/ui";
-import type { AppSettings, BranchPersonalization, UpdateStatus } from "../../shared/ipc";
+import {
+  TRASH_RETENTION_DAYS_OPTIONS,
+  type AppSettings,
+  type BranchPersonalization,
+  type UpdateStatus,
+} from "../../shared/ipc";
 import { SecuritySettings } from "./SecuritySettings";
 
-type SettingsTab = "appearance" | "editor" | "updates" | "vault" | "about";
+type SettingsTab = "appearance" | "editor" | "data" | "updates" | "vault" | "about";
 
 interface SettingsModalProps {
   open: boolean;
@@ -139,6 +144,7 @@ export function SettingsModal({
   const tabs: Array<{ id: SettingsTab; label: string; detail: string }> = [
     { id: "appearance", label: "Appearance", detail: "Theme and color" },
     { id: "editor", label: "Editor", detail: "Writing preferences" },
+    { id: "data", label: "Data", detail: "History and retention" },
     { id: "updates", label: "Updates", detail: "Version and releases" },
     { id: "vault", label: "Branch", detail: "Security and diagnostics" },
     { id: "about", label: "About", detail: "Driftleaf information" },
@@ -154,7 +160,7 @@ export function SettingsModal({
 
   return (
     <Modal open={open} onClose={onClose} title="Settings">
-      <div className="settings">
+      <div className="settings-layout">
         <nav className="settings__nav" aria-label="Settings sections">
           {tabs.map((item) => (
             <button
@@ -407,6 +413,60 @@ export function SettingsModal({
                   ? "Updates can be downloaded and installed in-app on this platform."
                   : "Updates are detected here and installed manually."}
               </p>
+            </section>
+          )}
+
+          {tab === "data" && (
+            <section className="settings__panel">
+              <span className="settings__eyebrow">KEEP WHAT MATTERS</span>
+              <h2>History and retention</h2>
+              <p>Choose how much previous content Driftleaf keeps on this device.</p>
+              <div className="settings__retention-card">
+                <div>
+                  <strong>Note version history</strong>
+                  <p>Keep encrypted snapshots of earlier saves so you can review or restore them.</p>
+                </div>
+                <Input
+                  type="number"
+                  label="Versions per note"
+                  value={settings.noteHistoryLimit}
+                  min={0}
+                  max={100}
+                  step={1}
+                  onChange={(event) =>
+                    void patchSettings({ noteHistoryLimit: Number(event.target.value) })
+                  }
+                  hint="0 disables history. Choose 1–100 previous saves; a new limit takes effect the next time each note is saved."
+                />
+              </div>
+              <div className="settings__retention-card">
+                <div>
+                  <strong>Trash retention</strong>
+                  <p>Deleted notes and databases are automatically removed when you unlock a branch.</p>
+                </div>
+                <label className="settings__select-label" htmlFor="settings-trash-retention">
+                  Remove Trash after
+                  <select
+                    id="settings-trash-retention"
+                    className="settings__select"
+                    value={settings.trashRetentionDays}
+                    onChange={(event) =>
+                      void patchSettings({ trashRetentionDays: Number(event.target.value) })
+                    }
+                  >
+                    {TRASH_RETENTION_DAYS_OPTIONS.map((days) => (
+                      <option key={days} value={days}>
+                        {days} days
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <p className="settings__hint">
+                These preferences apply to all branches. Existing Trash items use the selected
+                retention period the next time a branch is unlocked.
+              </p>
+              {settingsError && <p className="settings__error" role="alert">{settingsError}</p>}
             </section>
           )}
 

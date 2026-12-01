@@ -5,7 +5,12 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
 import path from "node:path";
-import { AUTO_LOCK_MINUTES_OPTIONS, type AppSettings } from "../shared/ipc";
+import {
+  AUTO_LOCK_MINUTES_OPTIONS,
+  NOTE_HISTORY_LIMIT_MAX,
+  TRASH_RETENTION_DAYS_OPTIONS,
+  type AppSettings,
+} from "../shared/ipc";
 import { validateAccentColor, validateCustomCss } from "../shared/theme-customization";
 
 export type { AppSettings } from "../shared/ipc";
@@ -20,6 +25,8 @@ const DEFAULTS: AppSettings = {
   typewriterScrolling: false,
   checkUpdatesAutomatically: true,
   autoLockMinutes: 0,
+  noteHistoryLimit: 10,
+  trashRetentionDays: 30,
 };
 
 // Mirrors the bounds SettingsModal.tsx's number inputs enforce in the UI — a direct
@@ -48,6 +55,12 @@ export function createSettingsStore(baseDir: string): SettingsStore {
     try {
       const raw = await readFile(settingsFilePath(), "utf-8");
       const settings = { ...DEFAULTS, ...(JSON.parse(raw) as Partial<AppSettings>) };
+      settings.noteHistoryLimit = Number.isInteger(settings.noteHistoryLimit)
+        ? Math.min(NOTE_HISTORY_LIMIT_MAX, Math.max(0, settings.noteHistoryLimit))
+        : DEFAULTS.noteHistoryLimit;
+      if (!(TRASH_RETENTION_DAYS_OPTIONS as readonly number[]).includes(settings.trashRetentionDays)) {
+        settings.trashRetentionDays = DEFAULTS.trashRetentionDays;
+      }
       if (typeof settings.typewriterScrolling !== "boolean") {
         settings.typewriterScrolling = DEFAULTS.typewriterScrolling;
       }
@@ -102,6 +115,12 @@ export function createSettingsStore(baseDir: string): SettingsStore {
     }
     if (!(AUTO_LOCK_MINUTES_OPTIONS as readonly number[]).includes(next.autoLockMinutes)) {
       next.autoLockMinutes = DEFAULTS.autoLockMinutes;
+    }
+    next.noteHistoryLimit = Number.isInteger(next.noteHistoryLimit)
+      ? Math.min(NOTE_HISTORY_LIMIT_MAX, Math.max(0, next.noteHistoryLimit))
+      : DEFAULTS.noteHistoryLimit;
+    if (!(TRASH_RETENTION_DAYS_OPTIONS as readonly number[]).includes(next.trashRetentionDays)) {
+      next.trashRetentionDays = DEFAULTS.trashRetentionDays;
     }
 
     const filePath = settingsFilePath();

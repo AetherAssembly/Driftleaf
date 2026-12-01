@@ -527,7 +527,7 @@ export function Sidebar({
       <Modal open={!!deletingFolder} onClose={() => setDeletingFolder(null)} title="Delete folder?">
         <p>
           &ldquo;{deletingFolder?.split("/").pop()}&rdquo; will be removed, and every note and
-          database inside it will be moved to Trash, where you can restore them for 30 days.
+          database inside it will be moved to Trash for the configured retention period.
         </p>
         <div className="modal-actions">
           <Button variant="ghost" size="sm" onClick={() => setDeletingFolder(null)}>

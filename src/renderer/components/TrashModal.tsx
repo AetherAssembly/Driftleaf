@@ -99,8 +99,8 @@ export function TrashModal({ open, onClose, onRestored, onCountChange }: TrashMo
     <Modal open={open} onClose={onClose} title="Trash">
       <div className="trash">
         <p className="trash__intro">
-          Deleted notes and databases stay here, still encrypted, for 30 days. Restoring one
-          puts it back in the folder it came from.
+          Deleted notes and databases stay encrypted here until their retention period expires.
+          Restoring one puts it back in the folder it came from.
         </p>
 
         {loading ? (

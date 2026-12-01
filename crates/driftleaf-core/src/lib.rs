@@ -4,7 +4,7 @@ use aes_gcm::{
     aead::{rand_core::RngCore, AeadInPlace, KeyInit, OsRng},
     Aes256Gcm, Nonce, Tag,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -136,21 +136,86 @@ pub(crate) fn parse_manifest(mut manifest: Value) -> Result<Value, String> {
     Ok(manifest)
 }
 
-// readManifest() in src/main/vault.ts: the current encrypted manifest, falling back to the
-// legacy plaintext one only when the encrypted file does not exist.
-pub(crate) fn read_manifest(root: &Path, key: &Key) -> Result<Value, String> {
-    let private = root.join(DRIFTLEAF_DIR);
-    let raw: Value = match std::fs::read(private.join("manifest.enc")) {
-        Ok(bytes) => {
-            serde_json::from_slice(&decrypt(&bytes, key)?).map_err(|e| e.to_string())?
+fn recover_manifest_from_databases(root: &Path, key: &Key) -> Result<Value, String> {
+    let directory = root.join(DRIFTLEAF_DIR);
+    let mut databases = Vec::new();
+    let entries = match std::fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return parse_manifest(json!({
+                "notes": [], "folders": [], "databases": [], "extensions": [],
+                "canvasItems": [], "trash": [], "attachments": [],
+            }));
         }
-        Err(error) if error.kind() == ErrorKind::NotFound => serde_json::from_slice(
-            &std::fs::read(private.join("manifest.json")).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?,
         Err(error) => return Err(error.to_string()),
     };
-    parse_manifest(raw)
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(id) = name.strip_suffix(".db.enc") else {
+            continue;
+        };
+        if !valid_id(id) {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(entry.path()) else {
+            continue;
+        };
+        let Ok(plaintext) = decrypt(&bytes, key) else {
+            continue;
+        };
+        let Ok(data) = serde_json::from_slice::<Value>(&plaintext) else {
+            continue;
+        };
+        let header = &data["header"];
+        let header_meta = (header["format"] == "driftleaf-database"
+            && header["version"] == 1
+            && header["id"].as_str() == Some(id))
+        .then(|| header["meta"].clone());
+        let meta = header_meta.unwrap_or_else(|| data["meta"].clone());
+        if valid_database_meta(&meta) && meta["id"].as_str() == Some(id) {
+            databases.push(meta);
+        }
+    }
+    parse_manifest(json!({
+        "notes": [], "folders": [], "databases": databases, "extensions": [],
+        "canvasItems": [], "trash": [], "attachments": [],
+    }))
+}
+
+// readManifest() in src/main/vault.ts: recover database metadata from encrypted database
+// files when neither the encrypted nor legacy manifest can be read.
+pub(crate) fn read_manifest(root: &Path, key: &Key) -> Result<Value, String> {
+    let private = root.join(DRIFTLEAF_DIR);
+    let encrypted = match std::fs::read(private.join("manifest.enc")) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error) => return Err(error.to_string()),
+    };
+    if let Some(bytes) = encrypted {
+        if let Ok(plaintext) = decrypt(&bytes, key) {
+            if let Ok(raw) = serde_json::from_slice::<Value>(&plaintext) {
+                if let Ok(manifest) = parse_manifest(raw) {
+                    return Ok(manifest);
+                }
+            }
+        }
+        return recover_manifest_from_databases(root, key);
+    }
+    match std::fs::read(private.join("manifest.json")) {
+        Ok(bytes) => {
+            if let Ok(raw) = serde_json::from_slice::<Value>(&bytes) {
+                if let Ok(manifest) = parse_manifest(raw) {
+                    return Ok(manifest);
+                }
+            }
+            recover_manifest_from_databases(root, key)
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => recover_manifest_from_databases(root, key),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 // Shared by Snapshot::open (read-only) and mutation::Branch::open (read-write): parses
@@ -263,6 +328,7 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod manifest_tests {
     use super::*;
+    use crate::{mutation::Branch, test_support::legacy_key_branch};
     use serde_json::json;
 
     const ID: &str = "11111111-1111-1111-1111-111111111111";
@@ -324,5 +390,40 @@ mod manifest_tests {
             ])
         );
         assert_eq!(parsed["attachments"], json!([attachment]));
+    }
+
+    #[test]
+    fn damaged_manifest_recovers_database_index_from_encrypted_header() {
+        let root = std::env::temp_dir().join(format!("driftleaf-manifest-recovery-{}", random_hex(8)));
+        let mut branch = legacy_key_branch(&root);
+        let meta = branch
+            .create_database(
+                "Recoverable",
+                "Projects",
+                json!([{ "id": "p1", "name": "Name", "type": "title" }]),
+                json!([]),
+                None,
+                None,
+            )
+            .unwrap();
+        let database_file = root
+            .join(DRIFTLEAF_DIR)
+            .join(format!("{}.db.enc", meta["id"].as_str().unwrap()));
+        let plaintext = decrypt(&std::fs::read(&database_file).unwrap(), &branch.key).unwrap();
+        let header: Value = serde_json::from_slice(&plaintext).unwrap();
+        assert_eq!(header["header"]["format"], "driftleaf-database");
+        assert_eq!(header["header"]["meta"], meta);
+
+        std::fs::write(root.join(DRIFTLEAF_DIR).join("manifest.enc"), b"damaged").unwrap();
+        let recovered = Branch::open(&root, "").unwrap();
+        assert_eq!(recovered.list_databases(None)[0], meta);
+        assert_eq!(
+            recovered.read_database(meta["id"].as_str().unwrap()).unwrap()["meta"],
+            meta,
+        );
+        std::fs::remove_file(root.join(DRIFTLEAF_DIR).join("manifest.enc")).unwrap();
+        let reindexed = Branch::open(&root, "").unwrap();
+        assert_eq!(reindexed.list_databases(None)[0], meta);
+        std::fs::remove_dir_all(&root).ok();
     }
 }

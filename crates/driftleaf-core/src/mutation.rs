@@ -22,6 +22,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+pub const DEFAULT_NOTE_HISTORY_LIMIT: usize = 10;
+
 pub struct Branch {
     pub root: PathBuf,
     pub(crate) key: Key,
@@ -110,6 +112,13 @@ impl Branch {
             .join(format!("{id}.enc")))
     }
 
+    pub(crate) fn note_history_path(&self, id: &str) -> Result<PathBuf, String> {
+        if !valid_id(id) {
+            return Err("Invalid note ID".into());
+        }
+        Ok(self.root.join(DRIFTLEAF_DIR).join("history").join(id))
+    }
+
     pub(crate) fn write_manifest(&self) -> Result<(), String> {
         let path = self.root.join(DRIFTLEAF_DIR).join("manifest.enc");
         let data = serde_json::to_vec(&self.manifest).map_err(|e| e.to_string())?;
@@ -155,14 +164,113 @@ impl Branch {
     }
 
     pub fn write_note(&mut self, id: &str, content: &str) -> Result<(), String> {
+        self.write_note_with_history(id, content, DEFAULT_NOTE_HISTORY_LIMIT)
+    }
+
+    pub fn write_note_with_history(
+        &mut self,
+        id: &str,
+        content: &str,
+        history_limit: usize,
+    ) -> Result<(), String> {
         if !self.notes().iter().any(|n| n["id"] == id) {
             return Err(format!("Note not found: {id}"));
         }
+        let history_dir = self.note_history_path(id)?;
+        if history_limit > 0 {
+            match fs::read(self.note_path(id)?) {
+                Ok(previous) => {
+                    let old_content = decrypt(&previous, &self.key)?;
+                    if !old_content.is_empty() && old_content.as_slice() != content.as_bytes() {
+                        let latest = self.list_note_versions(id)?;
+                        let latest_at = latest[0]["createdAt"].as_u64().unwrap_or(0);
+                        let created_at = now_ms().max(latest_at.saturating_add(1));
+                        fs::create_dir_all(&history_dir).map_err(|e| e.to_string())?;
+                        let version = history_dir.join(format!("{created_at}-{}.enc", random_uuid_v4()));
+                        write_file_atomic(&version, &previous)?;
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.to_string()),
+            }
+        }
         self.write_note_file(id, content)?;
+        if history_limit == 0 {
+            if history_dir.exists() {
+                fs::remove_dir_all(history_dir).map_err(|e| e.to_string())?;
+            }
+        } else {
+            let versions = self.list_note_versions(id)?;
+            for version in versions.as_array().into_iter().flatten().skip(history_limit) {
+                if let Some(name) = version["id"].as_str() {
+                    fs::remove_file(self.note_history_path(id)?.join(name)).map_err(|e| e.to_string())?;
+                }
+            }
+        }
         if let Some(meta) = self.notes().iter_mut().find(|n| n["id"] == id) {
             meta["updatedAt"] = json!(now_ms());
         }
         self.write_manifest()
+    }
+
+    pub fn list_note_versions(&self, id: &str) -> Result<Value, String> {
+        if !self.manifest["notes"].as_array().is_some_and(|notes| notes.iter().any(|note| note["id"] == id)) {
+            return Err(format!("Note not found: {id}"));
+        }
+        let directory = self.note_history_path(id)?;
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(json!([])),
+            Err(error) => return Err(error.to_string()),
+        };
+        let mut versions: Vec<Value> = entries
+            .flatten()
+            .filter_map(|entry| {
+                if !entry.file_type().ok()?.is_file() {
+                    return None;
+                }
+                let name = entry.file_name().to_string_lossy().to_string();
+                let (timestamp, uuid) = name.strip_suffix(".enc")?.split_once('-')?;
+                let created_at = timestamp.parse::<u64>().ok()?;
+                if !valid_id(uuid) {
+                    return None;
+                }
+                Some(json!({ "id": name, "createdAt": created_at }))
+            })
+            .collect();
+        versions.sort_by(|a, b| {
+            b["createdAt"]
+                .as_u64()
+                .cmp(&a["createdAt"].as_u64())
+                .then_with(|| b["id"].as_str().cmp(&a["id"].as_str()))
+        });
+        Ok(Value::Array(versions))
+    }
+
+    pub fn restore_note_version(
+        &mut self,
+        id: &str,
+        version_id: &str,
+        history_limit: usize,
+    ) -> Result<String, String> {
+        let Some((timestamp, uuid)) = version_id.strip_suffix(".enc").and_then(|id| id.split_once('-')) else {
+            return Err("Invalid note version ID".into());
+        };
+        if timestamp.parse::<u64>().is_err() || !valid_id(uuid) {
+            return Err("Invalid note version ID".into());
+        }
+        if !self
+            .list_note_versions(id)?
+            .as_array()
+            .is_some_and(|versions| versions.iter().any(|version| version["id"] == version_id))
+        {
+            return Err("That note version is no longer available".into());
+        }
+        let bytes = fs::read(self.note_history_path(id)?.join(version_id)).map_err(|e| e.to_string())?;
+        let content = String::from_utf8(decrypt(&bytes, &self.key)?.to_vec())
+            .map_err(|_| "Note version is not valid UTF-8".to_string())?;
+        self.write_note_with_history(id, &content, history_limit)?;
+        Ok(content)
     }
 
     pub fn rename_note(&mut self, id: &str, title: &str) -> Result<(), String> {
@@ -507,7 +615,14 @@ impl Branch {
 
     fn write_database_data(&self, data: &Value) -> Result<(), String> {
         let id = data["meta"]["id"].as_str().ok_or("Missing database ID")?;
-        let bytes = serde_json::to_vec(data).map_err(|e| e.to_string())?;
+        let mut self_describing = data.clone();
+        self_describing["header"] = json!({
+            "format": "driftleaf-database",
+            "version": 1,
+            "id": id,
+            "meta": data["meta"],
+        });
+        let bytes = serde_json::to_vec(&self_describing).map_err(|e| e.to_string())?;
         write_file_atomic(&self.database_path(id)?, &encrypt(&bytes, &self.key)?)
     }
 
@@ -556,6 +671,9 @@ impl Branch {
         data["meta"] = meta;
         data["views"] = views;
         data["activeViewId"] = active_view_id;
+        if let Some(object) = data.as_object_mut() {
+            object.remove("header");
+        }
         Ok(data)
     }
 

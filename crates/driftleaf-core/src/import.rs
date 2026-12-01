@@ -221,15 +221,14 @@ mod tests {
     // just enough of vault.json/canary.enc/manifest.enc for Branch::open() to succeed.
     fn open_branch(root: &Path, passphrase: &str) -> Branch {
         use crate::{derive_key, encrypt};
-        use aes_gcm::aead::{rand_core::RngCore, OsRng};
         let private = root.join(crate::DRIFTLEAF_DIR);
         std::fs::create_dir_all(private.join("notes")).unwrap();
-        let mut salt = [0u8; 16];
-        OsRng.fill_bytes(&mut salt);
+        let salt_hex = crate::random_hex(16);
+        let salt = hex::decode(&salt_hex).unwrap();
         let key = derive_key(passphrase, &salt).unwrap();
         std::fs::write(
             private.join("vault.json"),
-            format!(r#"{{"version":1,"kdf":"scrypt","saltHex":"{}"}}"#, hex::encode(salt)),
+            format!(r#"{{"version":1,"kdf":"scrypt","saltHex":"{}"}}"#, salt_hex),
         )
         .unwrap();
         std::fs::write(private.join("canary.enc"), encrypt(b"driftleaf-vault-v1", &key).unwrap()).unwrap();

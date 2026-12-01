@@ -3,7 +3,7 @@
   color-scheme: light dark;
 }
 
-.ae-modal:has(.settings) {
+.ae-modal:has(.settings-layout) {
   width: min(820px, calc(100vw - 32px));
 }
 
@@ -520,11 +520,11 @@ body {
   background: var(--ae-color-info, #3a6ea5);
 }
 
-.settings {
+.settings-layout {
   display: grid;
-  grid-template-columns: 190px minmax(0, 1fr);
-  gap: 20px;
-  min-height: 440px;
+  grid-template-columns: 160px minmax(0, 1fr);
+  gap: 18px;
+  min-width: 0;
 }
 
 .settings__nav {
@@ -538,9 +538,9 @@ body {
 .settings__nav-item {
   display: grid;
   gap: 3px;
-  padding: 10px 12px;
+  padding: 8px 10px;
   border: 0;
-  border-radius: 10px;
+  border-radius: 8px;
   background: transparent;
   color: var(--ae-color-text, inherit);
   text-align: left;
@@ -558,7 +558,7 @@ body {
 }
 
 .settings__nav-item--active {
-  box-shadow: inset 3px 0 var(--ae-color-primary, #4f7a5c);
+  box-shadow: inset 2px 0 var(--ae-color-primary, #4f7a5c);
 }
 
 .settings__content {
@@ -567,9 +567,9 @@ body {
 
 .settings__panel {
   display: grid;
-  gap: 14px;
+  gap: 12px;
   align-content: start;
-  padding: 4px 2px 18px;
+  padding: 2px 0 12px;
 }
 
 .settings__panel h2 {
@@ -614,6 +614,21 @@ body {
   box-shadow: 0 0 0 1px var(--ae-color-primary, #4f7a5c);
 }
 
+.settings-layout .settings__theme-card {
+  border-color: transparent;
+  background: transparent;
+}
+
+.settings-layout .settings__theme-card:hover {
+  background: var(--ae-color-surface-hover, #eee);
+}
+
+.settings-layout .settings__theme-card--active {
+  border-color: var(--ae-color-primary, #4f7a5c);
+  box-shadow: none;
+  background: var(--ae-color-surface-hover, #eee);
+}
+
 .settings__theme-swatch {
   display: block;
   height: 38px;
@@ -644,6 +659,97 @@ body {
   border: 1px solid var(--ae-color-border, #ddd);
   border-radius: 11px;
   background: var(--ae-color-bg, transparent);
+}
+
+.settings-layout .settings__field {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.settings__retention-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(180px, 0.7fr);
+  align-items: center;
+  gap: 18px;
+  padding: 16px;
+  border: 1px solid var(--ae-color-border, #ddd);
+  border-radius: 12px;
+  background: var(--ae-color-bg, transparent);
+}
+
+.settings__retention-card > div {
+  display: grid;
+  gap: 5px;
+}
+
+.settings__retention-card p {
+  margin: 0;
+  color: var(--ae-color-text-muted, #666);
+  font-size: 0.86em;
+  line-height: 1.45;
+}
+
+.settings__select-label {
+  display: grid;
+  gap: 6px;
+  font-size: 0.88em;
+  font-weight: 600;
+}
+
+.settings__select {
+  min-height: 38px;
+  padding: 6px 9px;
+  border: 1px solid var(--ae-color-border, #ddd);
+  border-radius: 8px;
+  color: var(--ae-color-text, inherit);
+  background: var(--ae-color-surface, #fff);
+  font: inherit;
+}
+
+.settings-layout .settings__retention-card {
+  padding: 12px 0;
+  border: 0;
+  border-bottom: 1px solid var(--ae-color-border, #ddd);
+  border-radius: 0;
+  background: transparent;
+}
+
+.note-history {
+  display: grid;
+  gap: 12px;
+  min-width: min(440px, calc(100vw - 56px));
+}
+
+.note-history > p {
+  margin: 0;
+}
+
+.note-history__empty {
+  padding: 18px 0;
+  color: var(--ae-color-text-muted, #666);
+  text-align: center;
+}
+
+.note-history__list {
+  display: grid;
+  gap: 7px;
+  max-height: 48vh;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.note-history__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--ae-color-border, #ddd);
+  border-radius: 9px;
 }
 
 .settings__color-label {
@@ -727,6 +833,16 @@ body {
   color: var(--ae-color-text, inherit) !important;
 }
 
+.settings-layout .settings__update-card,
+.settings-layout .settings__vault-card,
+.settings-layout .settings__tools-card {
+  padding: 8px 0;
+  border: 0;
+  border-bottom: 1px solid var(--ae-color-border, #ddd);
+  border-radius: 0;
+  background: transparent;
+}
+
 .settings__actions {
   display: flex;
   flex-wrap: wrap;
@@ -759,8 +875,7 @@ body {
 }
 
 .settings__about-panel {
-  min-height: 410px;
-  align-content: center;
+  align-content: start;
   justify-items: center;
   text-align: center;
 }
@@ -1172,7 +1287,7 @@ body {
 }
 
 @media (max-width: 700px) {
-  .settings {
+  .settings-layout {
     grid-template-columns: 1fr;
     gap: 12px;
   }
@@ -1191,6 +1306,10 @@ body {
 
   .settings__theme-grid {
     grid-template-columns: repeat(3, minmax(80px, 1fr));
+  }
+
+  .settings__retention-card {
+    grid-template-columns: 1fr;
   }
 
   .update-banner,

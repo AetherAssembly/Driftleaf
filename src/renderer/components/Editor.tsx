@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Button, Modal } from "@aetherAssembly/ui";
-import type { NoteMeta } from "../../shared/ipc";
+import type { NoteMeta, NoteVersion } from "../../shared/ipc";
 import type { AttachFilesHandle } from "./MarkdownEditor";
 
 // CodeMirror and its language/markdown packages are sizeable; split them into their
@@ -19,6 +19,7 @@ interface EditorProps {
   fontSizePx: number;
   typewriterMode: boolean;
   onChange: (content: string) => void;
+  onRestoreVersion: (versionId: string) => Promise<void>;
   onRenameTitle: (title: string) => void;
   onDelete: () => void;
   onNavigate: (id: string) => void;
@@ -35,6 +36,7 @@ export function Editor({
   fontSizePx,
   typewriterMode,
   onChange,
+  onRestoreVersion,
   onRenameTitle,
   onDelete,
   onNavigate,
@@ -43,6 +45,11 @@ export function Editor({
   const [sourceMode, setSourceMode] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyVersions, setHistoryVersions] = useState<NoteVersion[]>([]);
+  const [historyBusy, setHistoryBusy] = useState(false);
+  const [restoringVersion, setRestoringVersion] = useState<string | null>(null);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const attachFilesRef = useRef<AttachFilesHandle["current"]>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -50,6 +57,33 @@ export function Editor({
     document.documentElement.classList.toggle("focus-mode-active", focusMode);
     return () => document.documentElement.classList.remove("focus-mode-active");
   }, [focusMode]);
+
+  async function openHistory() {
+    setHistoryOpen(true);
+    setHistoryBusy(true);
+    setHistoryError(null);
+    try {
+      setHistoryVersions(await window.driftleaf.notes.listVersions(note.id));
+    } catch (error) {
+      setHistoryError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setHistoryBusy(false);
+    }
+  }
+
+  async function restoreVersion(versionId: string) {
+    setRestoringVersion(versionId);
+    setHistoryError(null);
+    try {
+      await onRestoreVersion(versionId);
+      setHistoryOpen(false);
+      onNotify("Note version restored.");
+    } catch (error) {
+      setHistoryError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setRestoringVersion(null);
+    }
+  }
 
   return (
     <div className="editor">
@@ -89,6 +123,9 @@ export function Editor({
           </Button>
           <Button variant="ghost" size="sm" onClick={() => setSourceMode((v) => !v)}>
             {sourceMode ? "Live preview" : "Source mode"}
+          </Button>
+          <Button variant="ghost" size="sm" onClick={() => void openHistory()}>
+            History
           </Button>
           <Button
             variant="ghost"
@@ -138,7 +175,7 @@ export function Editor({
       <Modal open={confirmDelete} onClose={() => setConfirmDelete(false)} title="Delete note?">
         <p>
           &ldquo;{note.title || "Untitled"}&rdquo; will be moved to Trash. You can restore it
-          from there for 30 days.
+          from there during the configured retention period.
         </p>
         <div className="modal-actions">
           <Button variant="ghost" size="sm" onClick={() => setConfirmDelete(false)}>
@@ -154,6 +191,38 @@ export function Editor({
           >
             Move to Trash
           </Button>
+        </div>
+      </Modal>
+      <Modal open={historyOpen} onClose={() => setHistoryOpen(false)} title="Note history">
+        <div className="note-history">
+          <p className="settings__hint">
+            Earlier encrypted saves for &ldquo;{note.title || "Untitled"}&rdquo;.
+          </p>
+          {historyBusy ? (
+            <p role="status">Loading versions…</p>
+          ) : historyVersions.length === 0 ? (
+            <p className="note-history__empty">No previous saves are available yet.</p>
+          ) : (
+            <ol className="note-history__list">
+              {historyVersions.map((version) => (
+                <li key={version.id} className="note-history__item">
+                  <time dateTime={new Date(version.createdAt).toISOString()}>
+                    {new Date(version.createdAt).toLocaleString()}
+                  </time>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    loading={restoringVersion === version.id}
+                    disabled={restoringVersion !== null}
+                    onClick={() => void restoreVersion(version.id)}
+                  >
+                    Restore
+                  </Button>
+                </li>
+              ))}
+            </ol>
+          )}
+          {historyError && <p className="settings__error" role="alert">{historyError}</p>}
         </div>
       </Modal>
       <div className="editor__panes" style={{ fontSize: fontSizePx }}>
