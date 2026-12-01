@@ -4,6 +4,29 @@ All notable changes to this project will be documented in this file.
 
 The format is based on Keep a Changelog and this project uses semantic versioning.
 
+## [0.8.3] - 2026-11-30
+
+### Added
+
+- Encrypted note version history with configurable retention and restore from
+  the editor.
+- Encrypted metadata headers in database files, allowing database index entries
+  to be rebuilt when the branch manifest is missing or unreadable.
+- Configurable Trash retention in Settings → Data.
+
+### Changed
+
+- Refine the Settings layout to reduce unused space and soften the visual weight
+  of its panels while keeping the compact layout responsive.
+- Refresh the app icon and restore the Windows installer's license and
+  getting-started materials from the existing installer assets.
+
+### Fixed
+
+- Generate the Rust import test fixture's salt through the existing OS-random-backed
+  helper, avoiding a CodeQL false positive on the zero-initialized buffer. Production
+  cryptographic handling is unchanged.
+
 ## [0.8.2] - 2026-11-24
 
 ### Added
