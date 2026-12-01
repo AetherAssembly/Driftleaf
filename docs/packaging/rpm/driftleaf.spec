@@ -3,7 +3,7 @@
 %global debug_package %{nil}
 
 Name:           driftleaf
-Version:        0.8.2
+Version:        0.8.3
 Release:        1%{?dist}
 Summary:        A local-first encrypted notes, graph, and database app
 License:        AGPL-3.0-or-later
@@ -29,7 +29,9 @@ extension permissions are encrypted at rest. Database table, board, and
 calendar views support formulas, while the Markdown editor renders LaTeX math,
 Mermaid diagrams, and inline note embeds. Focus mode supports distraction-free
 writing with optional typewriter scrolling configured in Settings. CSV and JSON
-import/export help move data between tools. Driftleaf works offline; update and
+import/export help move data between tools. Note history can be restored from
+the editor; its retention and Trash retention are configurable in Settings.
+Database headers support index recovery. Driftleaf works offline; update and
 community catalogs use optional public GitHub release requests.
 
 %prep
@@ -79,6 +81,15 @@ install -Dm644 %{_builddir}/LICENSE %{buildroot}%{_datadir}/licenses/%{name}/LIC
 %{_datadir}/icons/hicolor/256x256@2/apps/driftleaf.png
 
 %changelog
+* Mon Nov 30 2026 AetherAssembly <support@aetherassembly.org> - 0.8.3-1
+- Add encrypted note version history with restore and configurable history
+  retention, plus a Settings control for Trash retention.
+- Add encrypted database metadata headers so database index entries can be
+  rebuilt when the branch manifest is missing or unreadable.
+- Refine Settings spacing and panels for a more compact, less blocky layout.
+- Refresh the app icon and use the existing license and getting-started assets
+  in the Windows installer.
+
 * Tue Nov 24 2026 AetherAssembly <support@aetherassembly.org> - 0.8.2-1
 - Add KaTeX math, Mermaid diagram, and inline note-embed rendering to the
   live Markdown preview.

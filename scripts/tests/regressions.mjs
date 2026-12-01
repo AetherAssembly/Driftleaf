@@ -132,7 +132,7 @@ async function temporaryBranch(run) {
 function fakeHost(overrides = {}) {
   return {
     settings: overrides.settings ?? {
-      readSettings: async () => ({}),
+      readSettings: async () => ({ noteHistoryLimit: 10, trashRetentionDays: 30 }),
       patchSettings: async () => ({}),
     },
     updates: {
@@ -352,6 +352,7 @@ test("failed unlock and failed session setup release the writer lock", async () 
     await assert.rejects(first.vault.unlock(directory, "wrong"), /Incorrect passphrase/);
     const broken = serviceHarness({
       settings: {
+        readSettings: async () => ({ noteHistoryLimit: 10, trashRetentionDays: 30 }),
         patchSettings: async () => {
           throw new Error("Settings are read-only");
         },
@@ -614,9 +615,15 @@ test("settings store only persists auto-lock values the UI offers", async () => 
   await temporaryBranch(async (directory) => {
     const store = createSettingsStore(directory);
     assert.equal((await store.readSettings()).autoLockMinutes, 0);
+    assert.equal((await store.readSettings()).noteHistoryLimit, 10);
+    assert.equal((await store.readSettings()).trashRetentionDays, 30);
     assert.equal((await store.patchSettings({ autoLockMinutes: 15 })).autoLockMinutes, 15);
     assert.equal((await store.patchSettings({ autoLockMinutes: 7 })).autoLockMinutes, 0);
     assert.equal((await store.patchSettings({ autoLockMinutes: "5" })).autoLockMinutes, 0);
+    assert.equal((await store.patchSettings({ noteHistoryLimit: 150 })).noteHistoryLimit, 100);
+    assert.equal((await store.patchSettings({ noteHistoryLimit: 0 })).noteHistoryLimit, 0);
+    assert.equal((await store.patchSettings({ trashRetentionDays: 90 })).trashRetentionDays, 90);
+    assert.equal((await store.patchSettings({ trashRetentionDays: 45 })).trashRetentionDays, 30);
     assert.equal((await store.patchSettings({ theme: "dark" })).autoLockMinutes, 0);
   });
 });

@@ -11,6 +11,7 @@ import path from "node:path";
 import AdmZip from "adm-zip";
 import * as vault from "../../src/main/vault.ts";
 import { exportBranchPlaintext } from "../../src/main/branch-export.ts";
+import { decrypt, unpackPayload } from "../../src/main/crypto.ts";
 
 const PASSPHRASE = "correct horse 🌿 battery";
 
@@ -122,6 +123,69 @@ test("the health check treats trashed files as accounted for", async () => {
     const report = await vault.inspectVault(branch);
     assert.ok(report.checks.every((check) => check.status === "ok"), JSON.stringify(report.checks));
     assert.match(report.checks.find((check) => check.name === "Trash").details, /2 deleted item/);
+  });
+});
+
+test("note history retains only the configured encrypted versions and can restore one", async () => {
+  await withBranch(async (branch, root) => {
+    const note = await vault.createNote(branch, "", "History");
+    await vault.writeNote(branch, note.id, "first", 2);
+    await vault.writeNote(branch, note.id, "second", 2);
+    await vault.writeNote(branch, note.id, "third", 2);
+
+    const versions = await vault.listNoteVersions(branch, note.id);
+    assert.equal(versions.length, 2);
+    const contents = await Promise.all(
+      versions.map(async (version) =>
+        decrypt(
+          unpackPayload(
+            await readFile(path.join(root, ".driftleaf", "history", note.id, version.id)),
+          ),
+          branch.key,
+        ).toString("utf-8"),
+      ),
+    );
+    assert.deepEqual(
+      contents,
+      ["second", "first"],
+    );
+    assert.equal(await vault.restoreNoteVersion(branch, note.id, versions[0].id, 2), "second");
+    assert.equal(await vault.readNote(branch, note.id), "second");
+
+    await vault.writeNote(branch, note.id, "no history", 0);
+    assert.deepEqual(await vault.listNoteVersions(branch, note.id), []);
+  });
+});
+
+test("database files rebuild their index from the encrypted header when the manifest is damaged", async () => {
+  await withBranch(async (branch, root) => {
+    const database = await vault.createDatabase(branch, "Recoverable", "Projects", [titleProperty()], []);
+    const header = JSON.parse(
+      decrypt(unpackPayload(await readFile(databaseFile(root, database.id))), branch.key).toString("utf-8"),
+    ).header;
+    assert.equal(header.format, "driftleaf-database");
+    assert.equal(header.version, 1);
+    assert.deepEqual(header.meta, database);
+
+    await writeFile(path.join(root, ".driftleaf", "manifest.enc"), Buffer.from("damaged"));
+    const { vault: recovered } = await vault.unlockVault(root, PASSPHRASE);
+    assert.deepEqual(await vault.listDatabases(recovered), [database]);
+    assert.equal((await vault.readDatabase(recovered, database.id)).meta.title, "Recoverable");
+
+    await rm(path.join(root, ".driftleaf", "manifest.enc"));
+    const { vault: reindexed } = await vault.unlockVault(root, PASSPHRASE);
+    assert.deepEqual(await vault.listDatabases(reindexed), [database]);
+  });
+});
+
+test("Trash expiration follows the selected retention period", async () => {
+  await withBranch(async (branch) => {
+    const note = await vault.createNote(branch, "", "Retention");
+    await vault.deleteNote(branch, note.id);
+    const deletedAt = branch.manifest.trash[0].deletedAt;
+    assert.equal(vault.listTrash(branch, 7)[0].expiresAt, deletedAt + 7 * 24 * 60 * 60 * 1000);
+    assert.equal(await vault.purgeExpiredTrash(branch, deletedAt + 8 * 24 * 60 * 60 * 1000, 7), 1);
+    assert.deepEqual(vault.listTrash(branch), []);
   });
 });
 
