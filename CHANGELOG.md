@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on Keep a Changelog and this project uses semantic versioning.
 
+## [0.8.4] - 2026-11-30
+
+### Changed
+
+- Updated Cross-spawn to v7.1.2
+
 ## [0.8.3] - 2026-11-30
 
 ### Added
