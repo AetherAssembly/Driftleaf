@@ -18,9 +18,10 @@ SYSTEM REQUIREMENTS
 PRIVACY
 -------
 Driftleaf is local-first. Notes are markdown files encrypted at rest
-(AES-256-GCM) in a vault folder you choose, on your own disk. Driftleaf
-makes no network requests of its own — there is no telemetry, no account,
-and no cloud sync unless a future opt-in feature adds one.
+(AES-256-GCM) in a branch folder you choose, on your own disk. No account
+or cloud sync is required. Optional update checks and community catalogs
+request public release information, but never send your notes or branch
+contents.
 
 PASSPHRASE RECOVERY
 --------------------

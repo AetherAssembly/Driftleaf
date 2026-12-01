@@ -21,7 +21,7 @@ A private, local-first notes app for your desktop. Your branch stays on your com
 - **Write anywhere** - Headings, bold, links, math, and more render inline as you type, with raw Markdown a toggle away in Source mode. Code blocks are syntax highlighted, and Mermaid fences render diagrams.
 - **Connected notes** - Link notes with `[[Note title]]` or embed one inline with `![[Note title]]`. Focus mode hides the sidebar and dims other lines; typewriter scrolling is an Editor setting.
 - **Images and files, encrypted too** - Paste or attach an image or file and it is encrypted into the branch with your notes. Driftleaf never loads images from the web.
-- **Hard to lose things** - Deleted notes and databases wait in Trash for 30 days. Writes are atomic and checked on every unlock.
+- **Hard to lose things** - Encrypted note history lets you restore earlier saves, while configurable Trash retention keeps deleted items recoverable. Writes are atomic and checked on every unlock.
 - **Easy to leave** - Export the whole branch as a `.zip` containing plain Markdown, CSV/JSON, and attachment files that need nothing from Driftleaf to read.
 - **Keyboard first** - Power users can do everything with keyboard shortcuts. Tab through everything, search instantly, capture thoughts without reaching for the mouse.
 - **Accessible** - Built for everyone, with screen reader support and clear keyboard navigation.
@@ -131,7 +131,7 @@ You can change the passphrase from **Settings → Branch** while the branch is u
 
 ### Deleted Something?
 
-Deleted notes and databases go to **Trash** in the sidebar and can be restored for 30 days.
+Deleted notes and databases go to **Trash** in the sidebar and remain recoverable for the retention period selected in **Settings → Data**.
 
 ### Sync and Mobile
 
