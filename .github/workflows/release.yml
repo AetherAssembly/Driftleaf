@@ -336,7 +336,7 @@ jobs:
           # --- Assemble body ---
           is_beta = os.environ.get('IS_BETA', 'false') == 'true'
 
-          parts = [f"## Driftleaf: {tag}", ""]
+          parts = []
 
           if is_beta:
               parts += [
