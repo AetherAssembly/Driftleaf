@@ -22,24 +22,32 @@ my-vault/
 │   │                  Trash, and personalization metadata
 │   ├── notes/
 │   │   └── <note-id>.enc  encrypted note content under an opaque filename
+│   ├── history/
+│   │   └── <note-id>/
+│   │       └── <timestamp>-<version-id>.enc  encrypted previous note saves
 │   ├── attachments/
 │   │   └── <attachment-id>.enc  an encrypted image or file added to a note
-│   └── <database-id>.db.enc  encrypted database schema and rows
+│   └── <database-id>.db.enc  encrypted database header, schema, and rows
 ```
 
 Notes, database contents, and metadata (titles, folder paths, IDs, and timestamps)
-are encrypted. Database payloads include property definitions, formulas, rows,
-and saved views. Note ciphertext uses opaque ID filenames under `.driftleaf/notes/`;
-folders are private branch organization and are not represented by named disk
-directories. Existing branches migrate their plaintext manifest and legacy note
-files on successful unlock. Empty legacy folders are removed; directories
-containing unrelated files are left untouched.
+are encrypted. Database payloads include an encrypted metadata header as well as
+property definitions, formulas, rows, and saved views. The header allows database
+index entries to be rebuilt if `manifest.enc` is missing or unreadable. Previous
+note saves are encrypted under `.driftleaf/history/`; the configured limit is
+set in **Settings → Data** (10 previous saves by default, configurable from 0
+to 100) and is applied the next time each note is saved. Note ciphertext uses
+opaque ID filenames under `.driftleaf/notes/`; folders are private branch
+organization and are not represented by named disk directories. Existing
+branches migrate their plaintext manifest and legacy note files on successful
+unlock. Empty legacy folders are removed; directories containing unrelated
+files are left untouched.
 
 ## "My Branch Won't Open"
 
 1. **Wrong passphrase** — the app tells you this directly; retry carefully. There's no passphrase reset (see below).
 2. **`vault.json` or `canary.enc` missing/corrupted** — these hold the key material and salt; they can't be reconstructed. Restore the `.driftleaf/` folder from a backup. Without a backup, the branch's notes aren't recoverable — this is the tradeoff of encryption with no server-side escrow.
-3. **`manifest.enc` missing/corrupted** — note titles/folders, database metadata, and branch personalization cannot be reconstructed from opaque IDs alone. The encrypted note/database files may remain on disk but will be unavailable. Restore `manifest.enc` or the whole `.driftleaf/` directory from a backup.
+3. **`manifest.enc` missing/corrupted** — on unlock, Driftleaf rebuilds database index entries from the encrypted metadata header in each `.db.enc` file and recovers encrypted note files as notes. Recovered notes may have the title **Recovered note** and be placed at the branch root. Other branch metadata (such as folders, Trash, personalization, extensions, and canvas layout) is not recoverable from those files; restore the manifest or whole `.driftleaf/` directory from a backup to recover it. A valid manifest that merely omits a database is not treated as damaged; see [Sync, Multiple Devices, and Mobile](SYNC.md#what-happens-if-two-devices-change-the-same-branch).
 
 ## "I Deleted Something by Mistake"
 
@@ -50,9 +58,11 @@ encrypted file stays exactly where it was and only the branch index changes.
 - **Restore** puts an item back in the folder it came from, recreating that
   folder if it has since been deleted. Restoring a database also restores any
   other trashed database it links to through a relation.
-- Items are removed for good 30 days after they were deleted, the next time the
-  branch is unlocked. **Delete forever** and **Empty Trash** remove them
-  immediately. After that, only a backup can bring them back.
+- Items are removed for good after the retention period selected in
+  **Settings → Data** (7, 14, 30, 60, 90, 180, or 365 days; 30 by default),
+  the next time the branch is unlocked. **Delete forever** and **Empty Trash**
+  remove them immediately.
+  After that, only a backup can bring them back.
 - A database that another database in Trash still links to cannot be deleted
   or purged on its own; restore or permanently delete the linking one first.
 - Deleting a database *row* is immediate and does not go to Trash.
@@ -75,8 +85,8 @@ AES-GCM authenticates ciphertext, so any bit-flip or truncation of a `.enc` file
 
 Driftleaf writes are structured to avoid this class of problem:
 
-- Every file write (note content, manifest) goes to a temp file and lands via an atomic rename, so a crash mid-write can't leave a half-written file. The temp file (and, on Linux/macOS, its directory) is also fsynced before the rename, so the write isn't just atomic but actually reaches disk before it's considered done — not left sitting in the OS page cache for a power loss to erase.
-- Every unlock runs a reconciliation pass that cross-checks the manifest against what's actually on disk and repairs mismatches automatically: orphaned files (on disk, not in the manifest) get re-added using their filename as the title, and stale manifest entries (pointing at a file that no longer exists — e.g. from a crash mid-rename or mid-move) get dropped. You'll see a toast summarizing what, if anything, it fixed.
+- Every file write (including note content, history snapshots, and the manifest) goes to a temp file and lands via an atomic rename, so a crash mid-write can't leave a half-written file. The temp file (and, on Linux/macOS, its directory) is also fsynced before the rename, so the write isn't just atomic but actually reaches disk before it's considered done — not left sitting in the OS page cache for a power loss to erase.
+- Every unlock runs a reconciliation pass that cross-checks the manifest against what's actually on disk and repairs supported mismatches automatically: orphaned note files are re-added as **Recovered note**, and stale note entries (pointing at a file that no longer exists — e.g. from a crash mid-rename or mid-move) get dropped. If the manifest itself is missing or unreadable, database entries are rebuilt from their encrypted headers too. You'll see a toast summarizing note recovery.
 
 Most interrupted saves are handled automatically when the branch is next
 opened. A note affected during a rename or move may reappear as a recovered
@@ -132,7 +142,7 @@ Create a copy from **Settings → Diagnostics & Branch Health → Create backup*
 
 After copying, verify the backup from **Settings → Diagnostics & Branch Health → Choose backup folder**. Driftleaf checks the backup's key-check file, manifest, encrypted note files, and encrypted databases. Enter the passphrase if the backup uses one. Verification is read-only: it does not unlock the backup as the active branch, reconcile its files, or change it. For a full restore, copy the verified backup folder back to its intended location and open that folder in Driftleaf.
 
-The same Settings screen can run a health check on the currently open branch. It checks branch metadata, manifest consistency, encrypted note and database integrity, recoverable unindexed files, leftover temporary writes, and search-index coverage. It reports issues without attempting repairs; unlock-time reconciliation repairs supported note manifest/file mismatches. Database files missing from the manifest are reported as unindexed but are not automatically recovered.
+The same Settings screen can run a health check on the currently open branch. It checks branch metadata, manifest consistency, encrypted note and database integrity, recoverable unindexed files, leftover temporary writes, and search-index coverage. It reports issues without attempting repairs. Unlock-time reconciliation repairs supported note manifest/file mismatches and, if the manifest is missing or unreadable, rebuilds database entries from encrypted headers. A database file missing from an otherwise valid manifest is reported as unindexed and is not automatically added.
 
 **Copy Diagnostics** in that screen copies the Driftleaf version, operating system and version, architecture, backend runtime, and active theme. On non-Windows systems, it also includes display-server and desktop/compositor fields. It does not include branch paths, note contents, or passphrases.
 

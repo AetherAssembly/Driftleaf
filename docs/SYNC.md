@@ -45,8 +45,11 @@ What happens then:
   their titles and folders lived in the index that lost.
 - Titles, folder placement, display name, custom greetings, Trash contents,
   canvas layout, and extension grants from the losing device are gone.
-- Databases that only the losing index knew about are not re-added
-  automatically. The health check reports them as unindexed files.
+- If the surviving manifest is still valid but omits a database, Driftleaf
+  reports its file as unindexed and does not add it automatically. If
+  `manifest.enc` is missing or unreadable, the next unlock can rebuild database
+  index entries from their encrypted file headers; other lost manifest
+  metadata is still unrecoverable without a backup.
 
 Practical advice if you do this anyway:
 

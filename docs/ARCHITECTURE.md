@@ -28,9 +28,14 @@ the notes. The editor displays only images that are attachments in the branch;
 it never loads an image from a web address, so opening a note cannot make a
 network request.
 
-Deleting a note or database moves it to Trash for 30 days. It stays encrypted
-on disk during that time and is removed afterwards, or sooner if you empty
-Trash.
+Deleting a note or database moves it to Trash for the configurable retention
+period in **Settings → Data** (30 days by default). It stays encrypted on disk
+during that time and is removed afterwards, or sooner if you empty Trash.
+
+Each note keeps the configured number of previous encrypted saves (10 by
+default), which can be reviewed and restored from the editor's History button.
+Database files include an encrypted metadata header so their index entries can
+be rebuilt if `manifest.enc` is lost or damaged.
 
 When a branch is unlocked, Driftleaf decrypts the information needed for the
 open session. Search and note-link information are kept in memory and cleared
@@ -134,7 +139,8 @@ Driftleaf ships as a Tauri 2 desktop app. The Rust shell owns native dialogs, wi
 lifecycle, the global quick-capture shortcut, external-link handling, updates, and the
 active storage backend. `src-tauri` links `driftleaf-core` directly; its `Service` owns
 the unlocked branch, writer lock, in-memory search index, and renderer-facing commands.
-The branch format is unchanged.
+The TypeScript and Rust backends share the encrypted branch format, including database
+metadata headers and note history files.
 
 The interface remains a React/TypeScript webview. Node.js is used for frontend
 development/build tools and the Node-based reference and compatibility tests, but the

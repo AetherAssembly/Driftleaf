@@ -115,14 +115,14 @@ Driftleaf asks you to confirm before exporting.
 
 The manifest stores database titles, IDs, folder paths, and timestamps
 encrypted in `manifest.enc`. Property definitions, saved views, formulas, and
-row values are encrypted together in `.driftleaf/<database-id>.db.enc` with
-the branch key.
+row values are encrypted together with a self-describing metadata header in
+`.driftleaf/<database-id>.db.enc` with the branch key.
 Create backups from **Settings → Diagnostics & Branch Health → Create backup**;
 this includes the hidden `.driftleaf/` directory. Health checks and backup
 verification also validate encrypted database files.
 
-The database index metadata is stored encrypted in `manifest.enc`. Unlike
-Markdown notes, database files cannot currently be re-indexed automatically if
-that manifest is lost. Restore `manifest.enc` or the `.driftleaf/` directory
-from a backup; see
-[Branch Recovery](RECOVERY.md).
+If `manifest.enc` is missing or unreadable, Driftleaf rebuilds database index
+entries from the encrypted header in each database file on the next unlock.
+Other branch metadata in the manifest (such as folders, Trash, and canvas
+layout) still requires a backup to restore. A valid manifest that simply omits
+a database is not automatically rebuilt; see [Branch Recovery](RECOVERY.md).

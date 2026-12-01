@@ -13,8 +13,10 @@ after an interruption.
 When a branch opens, Driftleaf compares its encrypted index with the files on
 disk. It can recover some unindexed note files, but their original titles and
 folders may not be available because those details are encrypted separately.
-Database files that are no longer listed in the branch index are not
-automatically restored.
+If the manifest is missing or unreadable, database index entries can be
+rebuilt from each database file's encrypted metadata header. A database file
+omitted from an otherwise valid manifest is still reported as unindexed and
+is not automatically restored.
 
 These safeguards cannot recover a forgotten passphrase or missing encrypted
 metadata. Backups are the reliable way to protect against device failure,
