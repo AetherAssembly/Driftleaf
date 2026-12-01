@@ -5,14 +5,23 @@
 //! only the import logic itself.
 use crate::database_import::{parse_csv_database, parse_json_database};
 use crate::mutation::Branch;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use md5::{Digest, Md5};
+use quick_xml::{events::Event, Reader};
+use regex::Regex;
 use serde_json::{json, Value};
-use std::io::Read;
-use std::path::Path;
+use std::{
+    io::Read,
+    path::Path,
+    sync::OnceLock,
+};
 
 // Same zip-bomb guards as vault.ts: reject by entry count, and by each entry's *uncompressed*
 // size (available from the zip central directory without decompressing) before reading it.
 const MAX_IMPORT_ENTRIES: usize = 20_000;
 const MAX_IMPORT_ENTRY_BYTES: u64 = 20 * 1024 * 1024;
+const MAX_ENEX_FILE_BYTES: u64 = 100 * 1024 * 1024;
+const MAX_KEEP_ATTACHMENT_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_TEMPLATE_ARCHIVE_BYTES: usize = 25 * 1024 * 1024;
 
 pub struct ImportResult {
@@ -40,10 +49,406 @@ fn import_table(branch: &mut Branch, ext: &str, content: &str, title: &str, fold
     branch.create_database(&parsed.title, folder_path, parsed.properties, parsed.rows, None, None)
 }
 
+#[derive(Default)]
+struct EnexResource {
+    data: String,
+    mime_type: String,
+    name: String,
+}
+
+#[derive(Default)]
+struct EnexNote {
+    title: String,
+    content: String,
+    resources: Vec<EnexResource>,
+}
+
+fn xml_tag_name(name: &[u8]) -> String {
+    String::from_utf8_lossy(name).to_ascii_lowercase()
+}
+
+fn parse_enex(source: &str) -> Result<Vec<EnexNote>, String> {
+    let mut reader = Reader::from_str(source);
+    reader.config_mut().trim_text(false);
+    let mut stack = Vec::new();
+    let mut note: Option<EnexNote> = None;
+    let mut resource: Option<EnexResource> = None;
+    let mut notes = Vec::new();
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(event)) => {
+                let tag = xml_tag_name(event.local_name().as_ref());
+                if tag == "note" {
+                    note = Some(EnexNote::default());
+                } else if tag == "resource" {
+                    resource = Some(EnexResource::default());
+                }
+                stack.push(tag);
+            }
+            Ok(Event::Empty(event)) => {
+                let tag = xml_tag_name(event.local_name().as_ref());
+                if tag == "resource" {
+                    if let (Some(note), Some(resource)) = (note.as_mut(), resource.take()) {
+                        note.resources.push(resource);
+                    }
+                }
+            }
+            Ok(Event::Text(event)) => {
+                let decoded = event
+                    .decode()
+                    .map_err(|error| format!("invalid ENEX XML: {error}"))?;
+                let text = quick_xml::escape::unescape(&decoded)
+                    .map_err(|error| format!("invalid ENEX XML: {error}"))?;
+                if let Some(tag) = stack.last().map(String::as_str) {
+                    if let Some(resource) = resource.as_mut() {
+                        match tag {
+                            "data" => resource.data.push_str(&text),
+                            "mime" => resource.mime_type.push_str(&text),
+                            "file-name" => resource.name.push_str(&text),
+                            _ => {}
+                        }
+                    } else if let Some(note) = note.as_mut() {
+                        match tag {
+                            "title" => note.title.push_str(&text),
+                            "content" => note.content.push_str(&text),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            Ok(Event::GeneralRef(event)) => {
+                let entity = event
+                    .decode()
+                    .map_err(|error| format!("invalid ENEX XML: {error}"))?;
+                let text = event
+                    .resolve_char_ref()
+                    .map_err(|error| format!("invalid ENEX XML: {error}"))?
+                    .map(|character| character.to_string())
+                    .or_else(|| {
+                        quick_xml::escape::resolve_predefined_entity(&entity).map(str::to_string)
+                    })
+                    .ok_or_else(|| format!("unsupported XML entity: &{entity};"))?;
+                if let Some(tag) = stack.last().map(String::as_str) {
+                    if let Some(resource) = resource.as_mut() {
+                        match tag {
+                            "data" => resource.data.push_str(&text),
+                            "mime" => resource.mime_type.push_str(&text),
+                            "file-name" => resource.name.push_str(&text),
+                            _ => {}
+                        }
+                    } else if let Some(note) = note.as_mut() {
+                        match tag {
+                            "title" => note.title.push_str(&text),
+                            "content" => note.content.push_str(&text),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            Ok(Event::CData(event)) => {
+                let text = String::from_utf8_lossy(event.as_ref());
+                if stack.last().is_some_and(|tag| tag == "content") {
+                    if let Some(note) = note.as_mut() {
+                        note.content.push_str(&text);
+                    }
+                } else if stack.last().is_some_and(|tag| tag == "data") {
+                    if let Some(resource) = resource.as_mut() {
+                        resource.data.push_str(&text);
+                    }
+                }
+            }
+            Ok(Event::End(event)) => {
+                let tag = xml_tag_name(event.local_name().as_ref());
+                if tag == "resource" {
+                    if let (Some(note), Some(resource)) = (note.as_mut(), resource.take()) {
+                        note.resources.push(resource);
+                    }
+                } else if tag == "note" {
+                    if let Some(note) = note.take() {
+                        notes.push(note);
+                    }
+                }
+                stack.pop();
+            }
+            Ok(Event::Eof) => break,
+            Err(error) => return Err(format!("invalid ENEX XML: {error}")),
+            _ => {}
+        }
+    }
+
+    if notes.is_empty() {
+        return Err("file does not contain any Evernote notes".into());
+    }
+    Ok(notes)
+}
+
+fn enex_body(content: &str) -> &str {
+    static BODY: OnceLock<Regex> = OnceLock::new();
+    let body = BODY
+        .get_or_init(|| Regex::new(r"(?is)<en-note\b[^>]*>(.*?)</en-note\s*>").unwrap());
+    body.captures(content)
+        .and_then(|captures| captures.get(1))
+        .map_or(content, |capture| capture.as_str())
+}
+
+fn enex_markdown(content: &str, resources: &std::collections::HashMap<String, Value>) -> String {
+    static MEDIA: OnceLock<Regex> = OnceLock::new();
+    static HASH: OnceLock<Regex> = OnceLock::new();
+    static TODO: OnceLock<Regex> = OnceLock::new();
+    static CHECKED: OnceLock<Regex> = OnceLock::new();
+    let media = MEDIA.get_or_init(|| Regex::new(r"(?is)<en-media\b([^>]*)/?>").unwrap());
+    let hash_attribute =
+        HASH.get_or_init(|| Regex::new(r#"(?i)(?:^|\s)hash\s*=\s*["']([^"']*)["']"#).unwrap());
+    let todo = TODO.get_or_init(|| Regex::new(r#"(?i)<en-todo\b([^>]*)/?>"#).unwrap());
+    let checked =
+        CHECKED.get_or_init(|| Regex::new(r#"(?i)\bchecked\s*=\s*["']true["']"#).unwrap());
+    let body = enex_body(content);
+    let with_media = media.replace_all(body, |captures: &regex::Captures<'_>| {
+        let hash = hash_attribute
+            .captures(&captures[1])
+            .and_then(|attribute| attribute.get(1))
+            .map(|value| value.as_str().to_ascii_lowercase());
+        let Some(attachment) = hash.and_then(|hash| resources.get(&hash)) else {
+            return "[Evernote attachment unavailable]".to_string();
+        };
+        let name = attachment["name"].as_str().unwrap_or("attachment");
+        let name = name
+            .replace('\\', "\\\\")
+            .replace('[', "\\[")
+            .replace(']', "\\]");
+        let reference = format!("attachment:{}", attachment["id"].as_str().unwrap_or(""));
+        if attachment["mimeType"]
+            .as_str()
+            .is_some_and(|mime| mime.starts_with("image/"))
+        {
+            format!("![{name}]({reference})")
+        } else {
+            format!("[{name}]({reference})")
+        }
+    });
+    todo.replace_all(&with_media, |captures: &regex::Captures<'_>| {
+        if checked.is_match(&captures[1]) {
+            "[x]"
+        } else {
+            "[ ]"
+        }
+    })
+    .into_owned()
+}
+
+fn google_keep_note(value: &Value) -> bool {
+    value.is_object()
+        && (value["textContent"].is_string() || value["listContent"].is_array())
+}
+
+fn markdown_label(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('[', "\\[")
+        .replace(']', "\\]")
+}
+
+fn google_keep_content(
+    note: &Value,
+    attachments: &std::collections::HashMap<String, Value>,
+) -> String {
+    let mut parts = Vec::new();
+    if let Some(text) = note["textContent"].as_str().filter(|text| !text.is_empty()) {
+        parts.push(text.to_string());
+    }
+    if let Some(items) = note["listContent"].as_array() {
+        let checklist = items
+            .iter()
+            .map(|item| {
+                let text = item["text"].as_str().unwrap_or("");
+                let checked = if item["isChecked"].as_bool().unwrap_or(false) {
+                    "x"
+                } else {
+                    " "
+                };
+                format!("- [{checked}] {}", text.replace('\n', "\n  "))
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !checklist.is_empty() {
+            parts.push(checklist);
+        }
+    }
+    if let Some(note_attachments) = note["attachments"].as_array() {
+        let lines = note_attachments
+            .iter()
+            .map(|source| {
+                let file_path = source["filePath"].as_str().unwrap_or("");
+                let name = file_path
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| if file_path.is_empty() { "Attachment" } else { file_path });
+                let label = markdown_label(name);
+                let Some(meta) = attachments.get(file_path) else {
+                    return format!("- [Attachment unavailable: {label}]");
+                };
+                let id = meta["id"].as_str().unwrap_or("");
+                let mime_type = meta["mimeType"].as_str().unwrap_or("");
+                if mime_type.starts_with("image/") {
+                    format!("- ![{label}](attachment:{id})")
+                } else {
+                    format!("- [{label}](attachment:{id})")
+                }
+            })
+            .collect::<Vec<_>>();
+        if !lines.is_empty() {
+            parts.push(format!("Attachments:\n{}", lines.join("\n")));
+        }
+    }
+    if let Some(labels) = note["labels"].as_array() {
+        let labels = labels
+            .iter()
+            .filter_map(|label| label["name"].as_str())
+            .filter(|label| !label.trim().is_empty())
+            .collect::<Vec<_>>();
+        if !labels.is_empty() {
+            parts.push(format!("Labels: {}", labels.join(", ")));
+        }
+    }
+    let mut flags = Vec::new();
+    if note["isArchived"].as_bool().unwrap_or(false) {
+        flags.push("Archived");
+    }
+    if note["isPinned"].as_bool().unwrap_or(false) {
+        flags.push("Pinned");
+    }
+    if !flags.is_empty() {
+        parts.push(format!("Google Keep status: {}", flags.join(", ")));
+    }
+    parts.join("\n\n")
+}
+
+fn safe_keep_archive_path(value: &str) -> Result<String, String> {
+    let path = value.replace('\\', "/");
+    if path.starts_with('/')
+        || path
+            .split('/')
+            .any(|segment| segment == "..")
+        || (path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            && path.as_bytes().get(1) == Some(&b':'))
+    {
+        return Err("unsafe attachment path in Takeout archive".into());
+    }
+    let normalized = path
+        .split('/')
+        .filter(|segment| !segment.is_empty() && *segment != ".")
+        .collect::<Vec<_>>()
+        .join("/");
+    if normalized.is_empty() {
+        return Err("invalid attachment path in Takeout archive".into());
+    }
+    Ok(normalized)
+}
+
+fn resolve_keep_archive_attachment<R: Read + std::io::Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    note_path: &str,
+    reference: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    let reference = safe_keep_archive_path(reference)?;
+    let note_path = safe_keep_archive_path(note_path)?;
+    let relative_path = note_path
+        .rsplit_once('/')
+        .map(|(directory, _)| format!("{directory}/{reference}"))
+        .unwrap_or_else(|| reference.clone());
+    let candidates = [reference, relative_path];
+    let mut entry_names = Vec::new();
+    for index in 0..archive.len() {
+        let entry = archive
+            .by_index(index)
+            .map_err(|error| error.to_string())?;
+        if entry.is_dir() {
+            continue;
+        }
+        let original_name = entry
+            .name()
+            .map_err(|error| error.to_string())?
+            .to_string();
+        if let Ok(name) = safe_keep_archive_path(&original_name) {
+            entry_names.push((name, original_name));
+        }
+    }
+    let mut matched = candidates
+        .iter()
+        .find_map(|candidate| {
+            entry_names
+                .iter()
+                .find(|(name, _)| name == candidate)
+                .map(|(_, original)| original.clone())
+        });
+    if matched.is_none() {
+        for candidate in &candidates {
+            let suffix = format!("/{candidate}");
+            let suffix_matches = entry_names
+                .iter()
+                .filter(|(name, _)| name.ends_with(&suffix))
+                .map(|(_, original)| original.clone())
+                .collect::<Vec<_>>();
+            if suffix_matches.len() == 1 {
+                matched = suffix_matches.into_iter().next();
+                break;
+            }
+            if suffix_matches.len() > 1 {
+                return Err("ambiguous attachment path in Takeout archive".into());
+            }
+        }
+    }
+    let Some(entry_name) = matched else {
+        return Ok(None);
+    };
+    let mut entry = archive
+        .by_name(&entry_name)
+        .map_err(|error| error.to_string())?;
+    if entry.size() > MAX_KEEP_ATTACHMENT_BYTES {
+        return Err("attachment exceeds the 512 MiB size limit".into());
+    }
+    let mut bytes = Vec::new();
+    entry.read_to_end(&mut bytes).map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > MAX_KEEP_ATTACHMENT_BYTES {
+        return Err("attachment exceeds the 512 MiB size limit".into());
+    }
+    Ok(Some(bytes))
+}
+
 impl Branch {
-    /// Imports a mix of real files from disk: each `.md` becomes its own note, `.zip`
-    /// archives are expanded (see `import_zip_entries`), and `.csv`/`.json` become
-    /// databases. One bad file never aborts the rest of the batch.
+    fn import_google_keep_note(
+        &mut self,
+        note: &Value,
+        fallback_title: &str,
+        target_folder: &str,
+        attachments: &std::collections::HashMap<String, Value>,
+    ) -> Result<Value, String> {
+        if note["isTrashed"].as_bool().unwrap_or(false) {
+            return Err("trashed Google Keep notes are not imported".into());
+        }
+        let title = note["title"]
+            .as_str()
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or(fallback_title);
+        let title = if title.trim().is_empty() {
+            "Untitled Google Keep note"
+        } else {
+            title.trim()
+        };
+        self.ensure_folder_chain(target_folder)?;
+        let meta = self.create_note(target_folder, title)?;
+        self.write_note(
+            meta["id"].as_str().unwrap(),
+            &google_keep_content(note, attachments),
+        )?;
+        Ok(meta)
+    }
+
+    /// Imports real files from disk: Markdown, ENEX, and Google Keep notes become notes,
+    /// `.zip` archives are expanded, and `.csv`/other `.json` files become databases.
+    /// One bad file never aborts the rest of the batch.
     pub fn import_files(&mut self, file_paths: &[impl AsRef<Path>], target_folder: &str) -> ImportResult {
         let mut result = ImportResult { imported: Vec::new(), imported_databases: Vec::new(), skipped: Vec::new() };
         for file_path in file_paths {
@@ -58,6 +463,78 @@ impl Branch {
                     let meta = self.create_note(target_folder, &title)?;
                     self.write_note(meta["id"].as_str().unwrap(), &content)?;
                     result.imported.push(meta);
+                } else if ext == "enex" {
+                    let metadata = std::fs::metadata(file_path).map_err(|e| e.to_string())?;
+                    if metadata.len() > MAX_ENEX_FILE_BYTES {
+                        return Err("file too large to import (over 100 MB)".into());
+                    }
+                    let bytes = std::fs::read(file_path).map_err(|e| e.to_string())?;
+                    if bytes.len() as u64 > MAX_ENEX_FILE_BYTES {
+                        return Err("file too large to import (over 100 MB)".into());
+                    }
+                    let source = decode_strict_utf8(bytes)?;
+                    let notes = parse_enex(&source)?;
+                    let mut imported_resources: std::collections::HashMap<String, Value> =
+                        std::collections::HashMap::new();
+                    for note in notes {
+                        let title = if note.title.trim().is_empty() {
+                            "Untitled Evernote note"
+                        } else {
+                            note.title.trim()
+                        };
+                        let mut resources: std::collections::HashMap<String, Value> =
+                            std::collections::HashMap::new();
+                        for (resource_index, resource) in note.resources.into_iter().enumerate() {
+                            let name = if resource.name.trim().is_empty() {
+                                format!("Evernote attachment {}", resource_index + 1)
+                            } else {
+                                resource.name.trim().to_string()
+                            };
+                            let encoded = resource.data.split_whitespace().collect::<String>();
+                            if encoded.len()
+                                > (crate::attachments::ATTACHMENT_MAX_BYTES.div_ceil(3) * 4 + 4)
+                            {
+                                result.skipped.push(format!(
+                                    "{title} / {name} (resource exceeds the attachment size limit)"
+                                ));
+                                continue;
+                            }
+                            let data = match STANDARD.decode(encoded.as_bytes()) {
+                                Ok(data) => data,
+                                Err(_) => {
+                                    result.skipped.push(format!(
+                                        "{title} / {name} (invalid base64 resource data)"
+                                    ));
+                                    continue;
+                                }
+                            };
+                            let hash = format!("{:x}", Md5::digest(&data));
+                            let attachment =
+                                if let Some(existing) = imported_resources.get(&hash) {
+                                    existing.clone()
+                                } else {
+                                    match self.add_attachment(&name, &resource.mime_type, &data) {
+                                        Ok(attachment) => {
+                                            imported_resources
+                                                .insert(hash.clone(), attachment.clone());
+                                            attachment
+                                        }
+                                        Err(error) => {
+                                            result
+                                                .skipped
+                                                .push(format!("{title} / {name} ({error})"));
+                                            continue;
+                                        }
+                                    }
+                                };
+                            resources.insert(hash, attachment);
+                        }
+                        self.ensure_folder_chain(target_folder)?;
+                        let meta = self.create_note(target_folder, title)?;
+                        let content = enex_markdown(&note.content, &resources);
+                        self.write_note(meta["id"].as_str().unwrap(), &content)?;
+                        result.imported.push(meta);
+                    }
                 } else if ext == "zip" {
                     let bytes = std::fs::read(file_path).map_err(|e| e.to_string())?;
                     let sub = self.import_zip_bytes(&bytes, &base_name, target_folder);
@@ -75,10 +552,35 @@ impl Branch {
                     }
                     let text = decode_strict_utf8(bytes)?;
                     let title = file_path.file_stem().map(|s| s.to_string_lossy().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "Untitled database".into());
+                    if ext == "json" {
+                        if let Ok(note) = serde_json::from_str::<Value>(&text) {
+                            if google_keep_note(&note) {
+                                let attachments = std::collections::HashMap::new();
+                                let meta = self.import_google_keep_note(
+                                    &note,
+                                    &title,
+                                    target_folder,
+                                    &attachments,
+                                )?;
+                                if let Some(note_attachments) = note["attachments"].as_array() {
+                                    for attachment in note_attachments {
+                                        let name = attachment["filePath"]
+                                            .as_str()
+                                            .unwrap_or("Attachment");
+                                        result.skipped.push(format!(
+                                            "{base_name} / {name} (attachment unavailable; import the Takeout ZIP to include it)"
+                                        ));
+                                    }
+                                }
+                                result.imported.push(meta);
+                                return Ok(());
+                            }
+                        }
+                    }
                     let meta = import_table(self, &ext, &text, &title, target_folder)?;
                     result.imported_databases.push(meta);
                 } else {
-                    result.skipped.push(format!("{base_name} (unsupported file type — only .md, .csv, .json, and .zip can be imported)"));
+                    result.skipped.push(format!("{base_name} (unsupported file type — only .md, .csv, .json, .zip, and .enex can be imported)"));
                 }
                 Ok(())
             })();
@@ -139,38 +641,152 @@ impl Branch {
             if !["md", "csv", "json"].contains(&ext.as_str()) {
                 continue;
             }
-            let outcome: Result<(), String> = (|| {
-                if entry.size() > MAX_IMPORT_ENTRY_BYTES {
-                    return Err(format!("file too large to import (over {}MB)", MAX_IMPORT_ENTRY_BYTES / (1024 * 1024)));
-                }
-                // Zip entry names always use "/"; reject anything that could escape the
-                // branch (zip-slip): ".." segments or an absolute-looking path.
-                let rel_path = entry_name.replace('\\', "/");
-                if rel_path.contains("..") || rel_path.starts_with('/') {
-                    return Err("unsafe path in archive".into());
-                }
-                let (rel_dir, file_name) = match rel_path.rfind('/') {
-                    Some(i) => (&rel_path[..i], &rel_path[i + 1..]),
-                    None => ("", rel_path.as_str()),
-                };
-                let title = {
-                    let stripped = file_name
-                        .strip_suffix(".md")
-                        .or_else(|| file_name.strip_suffix(".csv"))
-                        .or_else(|| file_name.strip_suffix(".json"))
-                        .unwrap_or(file_name);
-                    if stripped.is_empty() { "Untitled".to_string() } else { stripped.to_string() }
-                };
-                let folder_path = if !target_folder.is_empty() {
-                    if !rel_dir.is_empty() { format!("{target_folder}/{rel_dir}") } else { target_folder.to_string() }
+            if entry.size() > MAX_IMPORT_ENTRY_BYTES {
+                result.skipped.push(format!(
+                    "{entry_name} (file too large to import (over {}MB))",
+                    MAX_IMPORT_ENTRY_BYTES / (1024 * 1024)
+                ));
+                continue;
+            }
+            // Zip entry names always use "/"; reject anything that could escape the
+            // branch (zip-slip): ".." segments or an absolute-looking path.
+            let rel_path = entry_name.replace('\\', "/");
+            if rel_path.contains("..") || rel_path.starts_with('/') {
+                result
+                    .skipped
+                    .push(format!("{entry_name} (unsafe path in archive)"));
+                continue;
+            }
+            let (rel_dir, file_name) = match rel_path.rfind('/') {
+                Some(i) => (&rel_path[..i], &rel_path[i + 1..]),
+                None => ("", rel_path.as_str()),
+            };
+            let title = {
+                let stripped = file_name
+                    .strip_suffix(".md")
+                    .or_else(|| file_name.strip_suffix(".csv"))
+                    .or_else(|| file_name.strip_suffix(".json"))
+                    .unwrap_or(file_name);
+                if stripped.is_empty() {
+                    "Untitled".to_string()
                 } else {
-                    rel_dir.to_string()
-                };
-                crate::mutation::validate_folder_path(&folder_path)?;
+                    stripped.to_string()
+                }
+            };
+            let folder_path = if !target_folder.is_empty() {
+                if !rel_dir.is_empty() {
+                    format!("{target_folder}/{rel_dir}")
+                } else {
+                    target_folder.to_string()
+                }
+            } else {
+                rel_dir.to_string()
+            };
+            if let Err(error) = crate::mutation::validate_folder_path(&folder_path) {
+                result.skipped.push(format!("{entry_name} ({error})"));
+                continue;
+            }
 
-                let mut bytes = Vec::new();
-                entry.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-                let content = decode_strict_utf8(bytes)?;
+            let mut bytes = Vec::new();
+            if let Err(error) = entry.read_to_end(&mut bytes) {
+                result
+                    .skipped
+                    .push(format!("{entry_name} ({error})"));
+                continue;
+            }
+            drop(entry);
+            let content = match decode_strict_utf8(bytes) {
+                Ok(content) => content,
+                Err(error) => {
+                    result.skipped.push(format!("{entry_name} ({error})"));
+                    continue;
+                }
+            };
+            let outcome: Result<(), String> = (|| {
+                if ext == "json" {
+                    if let Ok(note) = serde_json::from_str::<Value>(&content) {
+                        if google_keep_note(&note) {
+                            if note["isTrashed"].as_bool().unwrap_or(false) {
+                                return Err("trashed Google Keep notes are not imported".into());
+                            }
+                            let mut attachments = std::collections::HashMap::new();
+                            let mut attachment_errors = std::collections::HashMap::new();
+                            if let Some(note_attachments) = note["attachments"].as_array() {
+                                for attachment in note_attachments {
+                                    let Some(file_path) = attachment["filePath"].as_str() else {
+                                        continue;
+                                    };
+                                    if attachments.contains_key(file_path) {
+                                        continue;
+                                    }
+                                    let attachment_name = file_path
+                                        .rsplit(['/', '\\'])
+                                        .next()
+                                        .filter(|name| !name.is_empty())
+                                        .unwrap_or("Attachment");
+                                    let mime_type = attachment["mimetype"]
+                                        .as_str()
+                                        .or_else(|| attachment["mimeType"].as_str())
+                                        .unwrap_or("application/octet-stream");
+                                    match resolve_keep_archive_attachment(
+                                        &mut archive,
+                                        &rel_path,
+                                        file_path,
+                                    ) {
+                                        Ok(Some(data)) => {
+                                            match self.add_attachment(
+                                                attachment_name,
+                                                mime_type,
+                                                &data,
+                                            ) {
+                                                Ok(meta) => {
+                                                    attachments
+                                                        .insert(file_path.to_string(), meta);
+                                                }
+                                                Err(error) => {
+                                                    attachment_errors
+                                                        .insert(file_path.to_string(), error);
+                                                }
+                                            }
+                                        }
+                                        Ok(None) => {}
+                                        Err(error) => {
+                                            attachment_errors
+                                                .insert(file_path.to_string(), error);
+                                        }
+                                    }
+                                }
+                            }
+                            let meta = self.import_google_keep_note(
+                                &note,
+                                &title,
+                                target_folder,
+                                &attachments,
+                            )?;
+                            if let Some(note_attachments) = note["attachments"].as_array() {
+                                for attachment in note_attachments {
+                                    let file_path = attachment["filePath"].as_str().unwrap_or("");
+                                    if !attachments.contains_key(file_path) {
+                                        let name = file_path
+                                            .rsplit(['/', '\\'])
+                                            .next()
+                                            .filter(|name| !name.is_empty())
+                                            .unwrap_or("Attachment");
+                                        let reason = attachment_errors
+                                            .get(file_path)
+                                            .map(String::as_str)
+                                            .unwrap_or("attachment unavailable");
+                                        result.skipped.push(format!(
+                                            "{entry_name} / {name} ({reason})"
+                                        ));
+                                    }
+                                }
+                            }
+                            result.imported.push(meta);
+                            return Ok(());
+                        }
+                    }
+                }
                 if ext == "md" {
                     self.ensure_folder_chain(&folder_path)?;
                     let meta = self.create_note(&folder_path, &title)?;

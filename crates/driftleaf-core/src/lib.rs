@@ -116,12 +116,26 @@ pub(crate) fn parse_manifest(mut manifest: Value) -> Result<Value, String> {
     if !manifest.is_object() || !manifest["notes"].is_array() || !manifest["folders"].is_array() {
         return Err("Invalid branch manifest".into());
     }
-    let object = manifest.as_object_mut().unwrap();
-    for key in ["databases", "extensions", "canvasItems"] {
-        if !object.get(key).is_some_and(Value::is_array) {
-            object.insert(key.to_string(), Value::Array(Vec::new()));
+    for key in ["databases", "extensions", "canvasItems", "canvases"] {
+        if !manifest[key].is_array() {
+            manifest[key] = json!([]);
         }
     }
+    if manifest["canvases"].as_array().is_some_and(Vec::is_empty) {
+        let id = random_uuid_v4();
+        manifest["canvases"] = json!([{ "id": id, "name": "Workspace", "items": manifest["canvasItems"].clone() }]);
+        manifest["activeCanvasId"] = json!(manifest["canvases"][0]["id"].clone());
+    } else if !manifest["activeCanvasId"].as_str().is_some_and(|id| {
+        manifest["canvases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|canvas| canvas["id"].as_str() == Some(id))
+    }) {
+        manifest["activeCanvasId"] =
+            json!(manifest["canvases"][0]["id"].as_str().unwrap_or(""));
+    }
+    let object = manifest.as_object_mut().unwrap();
     for (key, valid) in [
         ("trash", valid_trash_entry as fn(&Value) -> bool),
         ("attachments", valid_attachment_meta as fn(&Value) -> bool),

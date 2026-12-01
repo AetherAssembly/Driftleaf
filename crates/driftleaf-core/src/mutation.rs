@@ -13,7 +13,10 @@
 //! canvas items are handled as `serde_json::Value` rather than typed structs, matching the
 //! rest of this crate's posture: validate the same way Node does, round-trip whatever shape
 //! is already there, and don't require a full Rust model of the IPC type hierarchy.
-use crate::{decrypt, encrypt, open_branch, random_hex, random_uuid_v4, valid_id, Key, DRIFTLEAF_DIR};
+use crate::{
+    decrypt, encrypt, js_trim, open_branch, random_hex, random_uuid_v4, valid_id, Key,
+    DRIFTLEAF_DIR,
+};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -300,8 +303,16 @@ impl Branch {
             .ok_or_else(|| format!("Note not found: {id}"))?;
         let meta = self.notes().remove(index);
         let previous_canvas = self.manifest["canvasItems"].clone();
+        let previous_canvases = self.manifest["canvases"].clone();
         if let Some(items) = self.manifest["canvasItems"].as_array_mut() {
             items.retain(|item| !(item["kind"] == "note" && item["targetId"] == id));
+        }
+        if let Some(canvases) = self.manifest["canvases"].as_array_mut() {
+            for canvas in canvases {
+                if let Some(items) = canvas["items"].as_array_mut() {
+                    items.retain(|item| !(item["kind"] == "note" && item["targetId"] == id));
+                }
+            }
         }
         let previous_trash = self.manifest["trash"].clone();
         self.trash_mut()
@@ -309,6 +320,7 @@ impl Branch {
         if let Err(err) = self.write_manifest() {
             self.notes().insert(index, meta);
             self.manifest["canvasItems"] = previous_canvas;
+            self.manifest["canvases"] = previous_canvases;
             self.manifest["trash"] = previous_trash;
             return Err(err);
         }
@@ -1048,8 +1060,16 @@ impl Branch {
         self.assert_not_linked_from_trash(&[id.to_string()], &[])?;
         let meta = self.databases_mut().remove(index);
         let previous_canvas = self.manifest["canvasItems"].clone();
+        let previous_canvases = self.manifest["canvases"].clone();
         if let Some(items) = self.manifest["canvasItems"].as_array_mut() {
             items.retain(|item| !(item["kind"] == "database" && item["targetId"] == id));
+        }
+        if let Some(canvases) = self.manifest["canvases"].as_array_mut() {
+            for canvas in canvases {
+                if let Some(items) = canvas["items"].as_array_mut() {
+                    items.retain(|item| !(item["kind"] == "database" && item["targetId"] == id));
+                }
+            }
         }
         let previous_trash = self.manifest["trash"].clone();
         self.trash_mut()
@@ -1057,6 +1077,7 @@ impl Branch {
         if let Err(err) = self.write_manifest() {
             self.databases_mut().insert(index, meta);
             self.manifest["canvasItems"] = previous_canvas;
+            self.manifest["canvases"] = previous_canvases;
             self.manifest["trash"] = previous_trash;
             return Err(err);
         }
@@ -1104,6 +1125,39 @@ fn validate_canvas_items(items: &[Value], notes: &[Value], databases: &[Value]) 
         ids.insert(item["id"].as_str().unwrap().to_string());
     }
     Ok(())
+}
+
+fn validate_canvas_state(state: &Value, notes: &[Value], databases: &[Value]) -> Result<(), String> {
+        let canvases = state["canvases"].as_array().ok_or("Invalid canvases")?;
+        if canvases.is_empty() || canvases.len() > 100 {
+            return Err("A branch must contain between 1 and 100 canvases".into());
+        }
+        let mut ids = std::collections::HashSet::new();
+        let mut names = std::collections::HashSet::new();
+        for canvas in canvases {
+            let id = canvas["id"].as_str().filter(|id| valid_id(id)).ok_or("The canvas definitions are invalid")?;
+            if !ids.insert(id) {
+                return Err("The canvas definitions are invalid".into());
+            }
+            let name = canvas["name"].as_str().filter(|name| {
+                let name = js_trim(name);
+                !name.is_empty() && name.chars().count() <= 80
+            }).ok_or("The canvas definitions are invalid")?;
+            let normalized = name.trim().to_lowercase();
+            if !names.insert(normalized) {
+                return Err("The canvas definitions are invalid".into());
+            }
+            validate_canvas_items(
+                canvas["items"].as_array().ok_or("The canvas contains invalid items")?,
+                notes,
+                databases,
+            )?;
+        }
+        let active = state["activeCanvasId"].as_str().ok_or("The active canvas is invalid")?;
+        if !ids.contains(active) {
+            return Err("The active canvas is invalid".into());
+        }
+        Ok(())
 }
 
 fn validate_extension(extension: &Value) -> Result<(), String> {
@@ -1222,18 +1276,50 @@ impl Branch {
     }
 
     pub fn read_canvas(&self) -> Value {
-        self.manifest["canvasItems"].clone()
+        if self.manifest["canvases"].as_array().map(Vec::is_empty).unwrap_or(true) {
+            let id = crate::random_uuid_v4();
+            return json!({
+                "canvases": [{ "id": id, "name": "Workspace", "items": self.manifest["canvasItems"].clone() }],
+                "activeCanvasId": id,
+            });
+        }
+        json!({
+            "canvases": self.manifest["canvases"],
+            "activeCanvasId": self.manifest["activeCanvasId"],
+        })
     }
 
-    pub fn update_canvas(&mut self, items: Value) -> Result<(), String> {
-        let items_arr = items.as_array().cloned().ok_or("Invalid canvas items")?;
+    pub fn update_canvas(&mut self, state: Value) -> Result<(), String> {
+        let state = if state.is_array() {
+            let id = crate::random_uuid_v4();
+            json!({
+                "canvases": [{ "id": id, "name": "Workspace", "items": state }],
+                "activeCanvasId": id,
+            })
+        } else {
+            state
+        };
         let notes = self.manifest["notes"].as_array().cloned().unwrap_or_default();
         let databases = self.databases().to_vec();
-        validate_canvas_items(&items_arr, &notes, &databases)?;
+        validate_canvas_state(&state, &notes, &databases)?;
         let previous = self.manifest["canvasItems"].clone();
-        self.manifest["canvasItems"] = Value::Array(items_arr);
+        let previous_canvases = self.manifest["canvases"].clone();
+        let previous_active = self.manifest["activeCanvasId"].clone();
+        let active_id = state["activeCanvasId"].as_str().unwrap_or("");
+        self.manifest["canvases"] = state["canvases"].clone();
+        self.manifest["activeCanvasId"] = json!(active_id);
+        self.manifest["canvasItems"] = self.manifest["canvases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|canvas| canvas["id"].as_str() == Some(active_id))
+            .and_then(|canvas| canvas["items"].as_array())
+            .map(|items| json!(items))
+            .unwrap_or_else(|| json!([]));
         if let Err(err) = self.write_manifest() {
             self.manifest["canvasItems"] = previous;
+            self.manifest["canvases"] = previous_canvases;
+            self.manifest["activeCanvasId"] = previous_active;
             return Err(err);
         }
         Ok(())

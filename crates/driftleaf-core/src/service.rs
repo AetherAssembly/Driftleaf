@@ -21,7 +21,7 @@ use base64::Engine;
 use serde_json::{json, Value};
 use std::{collections::HashMap, fs, path::{Path, PathBuf}};
 
-const ATTACHMENT_MAX_BYTES: usize = 25 * 1024 * 1024;
+const ATTACHMENT_MAX_BYTES: usize = 512 * 1024 * 1024;
 const NO_BRANCH: &str = "No branch is unlocked";
 
 struct Session {

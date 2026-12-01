@@ -205,12 +205,13 @@ async fn pick_import_files(
     app.dialog()
         .file()
         .add_filter(
-            "Notes, tables, and zip archives",
-            &["md", "csv", "json", "zip"],
+            "Notes, tables, and archives",
+            &["md", "csv", "json", "zip", "enex"],
         )
         .add_filter("Markdown", &["md"])
         .add_filter("Tables (CSV / JSON)", &["csv", "json"])
         .add_filter("Zip archive", &["zip"])
+        .add_filter("Evernote export", &["enex"])
         .pick_files(move |files| {
             let _ = tx.send(files);
         });

@@ -401,12 +401,23 @@ fn inspect_vault_data(root: &Path, key: &Key, manifest: &Value) -> Value {
     let mut expected_attachment_files = std::collections::HashSet::new();
     for attachment in &attachment_metas {
         let id = attachment["id"].as_str().unwrap_or("");
-        expected_attachment_files.insert(format!("{id}.enc"));
-        let readable = valid_id(id)
-            && fs::read(attachments_dir.join(format!("{id}.enc")))
-                .ok()
-                .and_then(|bytes| decrypt(&bytes, key).ok())
-                .is_some();
+        let readable = if let Some(chunk_count) = attachment["chunkCount"].as_u64().filter(|count| *count > 0) {
+            expected_attachment_files.insert(format!("{id}.chunks"));
+            let chunk_size = attachment["chunkSize"].as_u64().unwrap_or(0);
+            valid_id(id) && chunk_size > 0 && (0..chunk_count).all(|index| {
+                fs::read(attachments_dir.join(format!("{id}.chunks")).join(format!("{index}.enc")))
+                    .ok()
+                    .and_then(|bytes| decrypt(&bytes, key).ok())
+                    .is_some()
+            })
+        } else {
+            expected_attachment_files.insert(format!("{id}.enc"));
+            valid_id(id)
+                && fs::read(attachments_dir.join(format!("{id}.enc")))
+                    .ok()
+                    .and_then(|bytes| decrypt(&bytes, key).ok())
+                    .is_some()
+        };
         if !readable {
             damaged_attachments += 1;
         }
@@ -417,9 +428,9 @@ fn inspect_vault_data(root: &Path, key: &Key, manifest: &Value) -> Value {
                 .flatten()
                 .filter(|entry| {
                     let name = entry.file_name().to_string_lossy().to_string();
-                    entry.file_type().is_ok_and(|t| t.is_file())
-                        && name.ends_with(".enc")
-                        && !expected_attachment_files.contains(&name)
+                    let type_ok = entry.file_type().is_ok_and(|t| t.is_file() && name.ends_with(".enc"))
+                        || entry.file_type().is_ok_and(|t| t.is_dir() && name.ends_with(".chunks"));
+                    type_ok && !expected_attachment_files.contains(&name)
                 })
                 .count()
         })

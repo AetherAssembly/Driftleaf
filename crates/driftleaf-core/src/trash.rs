@@ -657,18 +657,25 @@ mod tests {
         let note = id_of(&branch.create_note("", "On canvas").unwrap());
         let database = create_database(&mut branch, "On canvas too", "", None);
         branch
-            .update_canvas(json!([
-                { "id": "11111111-1111-1111-1111-111111111111", "kind": "note", "targetId": note, "x": 1, "y": 1 },
-                { "id": "22222222-2222-2222-2222-222222222222", "kind": "database", "targetId": database, "x": 2, "y": 2 },
-            ]))
+            .update_canvas(json!({
+                "canvases": [{
+                    "id": "33333333-3333-3333-3333-333333333333",
+                    "name": "Workspace",
+                    "items": [
+                        { "id": "11111111-1111-1111-1111-111111111111", "kind": "note", "targetId": note, "x": 1, "y": 1 },
+                        { "id": "22222222-2222-2222-2222-222222222222", "kind": "database", "targetId": database, "x": 2, "y": 2 }
+                    ]
+                }],
+                "activeCanvasId": "33333333-3333-3333-3333-333333333333"
+            }))
             .unwrap();
         branch.delete_note(&note).unwrap();
-        assert_eq!(branch.read_canvas().as_array().unwrap().len(), 1);
+        assert_eq!(branch.read_canvas()["canvases"][0]["items"].as_array().unwrap().len(), 1);
         branch.delete_database(&database).unwrap();
-        assert!(branch.read_canvas().as_array().unwrap().is_empty());
+        assert!(branch.read_canvas()["canvases"][0]["items"].as_array().unwrap().is_empty());
         // Restoring does not bring canvas items back, same as the reference implementation.
         branch.restore_trash_item("note", &note).unwrap();
-        assert!(branch.read_canvas().as_array().unwrap().is_empty());
+        assert!(branch.read_canvas()["canvases"][0]["items"].as_array().unwrap().is_empty());
         assert!(root.join(DRIFTLEAF_DIR).join("manifest.enc").exists());
         fs::remove_dir_all(&root).ok();
     }

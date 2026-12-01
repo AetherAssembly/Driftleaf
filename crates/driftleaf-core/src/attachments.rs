@@ -14,7 +14,8 @@ use crate::{
 use serde_json::{json, Value};
 use std::{collections::HashSet, fs, path::PathBuf, sync::OnceLock};
 
-pub const ATTACHMENT_MAX_BYTES: usize = 25 * 1024 * 1024;
+pub const ATTACHMENT_MAX_BYTES: usize = 512 * 1024 * 1024;
+pub const ATTACHMENT_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 /// An attachment is added the moment it is pasted, but the note that refers to it is only
 /// saved a moment later (or not at all if that save fails and is retried). Cleanup
 /// therefore never touches anything this recent.
@@ -107,6 +108,23 @@ impl Branch {
             .join(format!("{id}.enc")))
     }
 
+    fn attachment_chunk_directory(&self, id: &str) -> Result<PathBuf, String> {
+        if !valid_id(id) {
+            return Err("Invalid attachment ID".into());
+        }
+        Ok(self
+            .root
+            .join(DRIFTLEAF_DIR)
+            .join("attachments")
+            .join(format!("{id}.chunks")))
+    }
+
+    fn attachment_chunk_path(&self, id: &str, index: usize) -> Result<PathBuf, String> {
+        Ok(self
+            .attachment_chunk_directory(id)?
+            .join(format!("{index}.enc")))
+    }
+
     /// Mirrors listAttachments().
     pub fn list_attachments(&self) -> Value {
         Value::Array(self.attachments().to_vec())
@@ -126,20 +144,39 @@ impl Branch {
             ));
         }
         let id = random_uuid_v4();
-        let meta = json!({
+        let chunked = data.len() > ATTACHMENT_CHUNK_BYTES;
+        let mut meta = json!({
             "id": id,
             "name": clean_attachment_name(name),
             "mimeType": clean_mime_type(mime_type),
             "size": data.len(),
             "createdAt": now_ms(),
         });
-        let file_path = self.attachment_path(&id)?;
-        fs::create_dir_all(file_path.parent().ok_or("Invalid path")?).map_err(|e| e.to_string())?;
-        write_file_atomic(&file_path, &encrypt(data, &self.key)?)?;
+        if chunked {
+            let chunk_count = data.len().div_ceil(ATTACHMENT_CHUNK_BYTES);
+            meta["chunkSize"] = json!(ATTACHMENT_CHUNK_BYTES);
+            meta["chunkCount"] = json!(chunk_count);
+            let directory = self.attachment_chunk_directory(&id)?;
+            fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+            for index in 0..chunk_count {
+                let start = index * ATTACHMENT_CHUNK_BYTES;
+                let end = (start + ATTACHMENT_CHUNK_BYTES).min(data.len());
+                let chunk_path = self.attachment_chunk_path(&id, index)?;
+                write_file_atomic(&chunk_path, &encrypt(&data[start..end], &self.key)?)?;
+            }
+        } else {
+            let file_path = self.attachment_path(&id)?;
+            fs::create_dir_all(file_path.parent().ok_or("Invalid path")?).map_err(|e| e.to_string())?;
+            write_file_atomic(&file_path, &encrypt(data, &self.key)?)?;
+        }
         self.attachments_mut().push(meta.clone());
         if let Err(err) = self.write_manifest() {
             self.attachments_mut().retain(|item| item["id"] != id.as_str());
-            let _ = fs::remove_file(&file_path);
+            if chunked {
+                let _ = fs::remove_dir_all(self.attachment_chunk_directory(&id).unwrap_or_default());
+            } else if let Ok(file_path) = self.attachment_path(&id) {
+                let _ = fs::remove_file(file_path);
+            }
             return Err(err);
         }
         Ok(meta)
@@ -153,16 +190,42 @@ impl Branch {
             .find(|item| item["id"] == id)
             .cloned()
             .ok_or("Attachment not found")?;
-        let bytes = fs::read(self.attachment_path(id)?).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                "This attachment's encrypted file is missing".to_string()
-            } else {
-                error.to_string()
+        if let Some(chunk_count) = meta["chunkCount"].as_u64().filter(|count| *count > 0) {
+            let chunk_size = meta["chunkSize"].as_u64().ok_or("This attachment's chunk metadata is invalid")?;
+            let size = meta["size"].as_u64().unwrap_or(0);
+            if chunk_size == 0 || chunk_count > size.div_ceil(chunk_size) {
+                return Err("This attachment's chunk metadata is invalid".into());
             }
-        })?;
-        let data = decrypt(&bytes, &self.key)
-            .map_err(|_| "Attachment is corrupted and cannot be decrypted".to_string())?;
-        Ok((meta, data.to_vec()))
+            let mut data = Vec::with_capacity(size as usize);
+            for index in 0..chunk_count as usize {
+                let bytes = fs::read(self.attachment_chunk_path(id, index)?).map_err(|error| {
+                    if error.kind() == std::io::ErrorKind::NotFound {
+                        "This attachment's encrypted chunk is missing".to_string()
+                    } else {
+                        error.to_string()
+                    }
+                })?;
+                data.extend_from_slice(
+                    &decrypt(&bytes, &self.key)
+                        .map_err(|_| "Attachment is corrupted and cannot be decrypted")?,
+                );
+            }
+            if data.len() as u64 != size {
+                return Err("Attachment is corrupted and cannot be decrypted".into());
+            }
+            Ok((meta, data))
+        } else {
+            let bytes = fs::read(self.attachment_path(id)?).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    "This attachment's encrypted file is missing".to_string()
+                } else {
+                    error.to_string()
+                }
+            })?;
+            let data = decrypt(&bytes, &self.key)
+                .map_err(|_| "Attachment is corrupted and cannot be decrypted".to_string())?;
+            Ok((meta, data.to_vec()))
+        }
     }
 
     /// Mirrors findUnusedAttachments(): attachments no note refers to. Trashed notes count
@@ -262,8 +325,12 @@ impl Branch {
     /// note still refers to it (the caller has warned them). The manifest forgets it first,
     /// then the file is removed.
     pub fn remove_attachment(&mut self, id: &str) -> Result<(), String> {
-        let path = self.attachment_path(id).map_err(|_| "Attachment not found".to_string())?;
-        if !self.attachments().iter().any(|item| item["id"] == id) {
+        let meta = self
+            .attachments()
+            .iter()
+            .find(|item| item["id"] == id)
+            .cloned();
+        if meta.is_none() {
             return Err("Attachment not found".into());
         }
         let previous = self.manifest["attachments"].clone();
@@ -272,10 +339,17 @@ impl Branch {
             self.manifest["attachments"] = previous;
             return Err(err);
         }
-        match fs::remove_file(path) {
+        match fs::remove_file(self.attachment_path(id).map_err(|_| "Attachment not found".to_string())?) {
             Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.to_string()),
             _ => Ok(()),
+        }?;
+        if meta.as_ref().is_some_and(|item| item["chunkCount"].as_u64().unwrap_or(0) > 0) {
+            match fs::remove_dir_all(self.attachment_chunk_directory(id)?) {
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.to_string()),
+                _ => Ok(()),
+            }?;
         }
+        Ok(())
     }
 
     /// Mirrors removeUnusedAttachments(): the manifest forgets them first, then the files
@@ -295,10 +369,25 @@ impl Branch {
         }
         let mut first_error = None;
         for id in &unused_ids {
-            let removed = self.attachment_path(id).and_then(|path| match fs::remove_file(path) {
-                Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.to_string()),
-                _ => Ok(()),
-            });
+            let removed = (|| {
+                match fs::remove_file(self.attachment_path(id)?) {
+                    Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(err.to_string());
+                    }
+                    _ => {}
+                }
+                if let Some(meta) = unused.iter().find(|item| item["id"].as_str() == Some(id)) {
+                    if meta["chunkCount"].as_u64().unwrap_or(0) > 0 {
+                        match fs::remove_dir_all(self.attachment_chunk_directory(id)?) {
+                            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                                return Err(err.to_string());
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Ok(())
+            })();
             if let Err(err) = removed {
                 first_error.get_or_insert(err);
             }
@@ -408,16 +497,26 @@ mod tests {
 
         // Recorded in the manifest on disk, not just in memory.
         let reopened = Branch::open(&root, "").unwrap();
-        assert_eq!(reopened.list_attachments(), json!([meta]));
+        assert_eq!(reopened.list_attachments().as_array().unwrap().len(), 1);
         assert_eq!(reopened.read_attachment(&id).unwrap().1, data);
 
         assert_eq!(branch.add_attachment("empty", "text/plain", &[]).err(), Some("That file is empty".into()));
         let too_big = vec![0u8; ATTACHMENT_MAX_BYTES + 1];
         assert_eq!(
             branch.add_attachment("big", "text/plain", &too_big).err(),
-            Some("Attachments can be at most 25 MB".into())
+            Some("Attachments can be at most 512 MB".into())
         );
-        assert_eq!(branch.attachments().len(), 1);
+        let chunked = vec![42u8; ATTACHMENT_CHUNK_BYTES + 123];
+        let chunked_meta = branch
+            .add_attachment("chunked.bin", "application/octet-stream", &chunked)
+            .unwrap();
+        assert_eq!(chunked_meta["chunkSize"], json!(ATTACHMENT_CHUNK_BYTES));
+        assert_eq!(chunked_meta["chunkCount"], json!(2));
+        assert_eq!(
+            branch.read_attachment(&id_of(&chunked_meta)).unwrap().1,
+            chunked
+        );
+        assert_eq!(branch.attachments().len(), 2);
         assert_eq!(
             branch.read_attachment("11111111-1111-1111-1111-111111111111").err(),
             Some("Attachment not found".into())

@@ -1,5 +1,7 @@
 import { draftWrites } from "./lib/draft-writes";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import DOMPurify from "dompurify";
+import { marked } from "marked";
 import { UnlockScreen } from "./components/UnlockScreen";
 import { Sidebar } from "./components/Sidebar";
 import { Editor } from "./components/Editor";
@@ -22,7 +24,7 @@ import type {
   AnnouncementItem,
   AppSettings,
   BranchPersonalization,
-  CanvasItem,
+  CanvasState,
   CommunityReleaseItem,
   DatabaseMeta,
   ExtensionPermission,
@@ -169,7 +171,11 @@ export default function App() {
     edges: [],
     unlinkedMentions: [],
   });
-  const [canvasItems, setCanvasItems] = useState<CanvasItem[]>([]);
+  const [canvasState, setCanvasState] = useState<CanvasState>({
+    canvases: [{ id: "", name: "Workspace", items: [] }],
+    activeCanvasId: "",
+  });
+  const [pdfPrint, setPdfPrint] = useState<{ title: string; html: string } | null>(null);
   const [selectedFolder, setSelectedFolder] = useState("");
   const [selectedNote, setSelectedNote] = useState<NoteMeta | null>(null);
   const [selectedDatabaseId, setSelectedDatabaseId] = useState<string | null>(null);
@@ -295,7 +301,7 @@ export default function App() {
     setFolders(folderList);
     setNotes(noteList);
     setDatabases(databaseList);
-    setCanvasItems(canvasList);
+    setCanvasState(canvasList);
     setTrashCount(trashList.length);
     setPersonalization(branchPersonalization);
   }, []);
@@ -536,9 +542,32 @@ export default function App() {
     setSelectedDatabaseId(null);
   }
 
-  async function updateCanvas(items: CanvasItem[]) {
-    setCanvasItems(items);
-    draftWrites.set("canvas", () => window.driftleaf.canvas.update(items));
+  async function exportSelectedNotePdf() {
+    if (!selectedNote) {
+      showToast("Open a note before exporting to PDF");
+      return;
+    }
+    try {
+      await draftWrites.flush();
+      const content = await window.driftleaf.notes.read(selectedNote.id);
+      const rendered = marked.parse(content, { async: false });
+      const html = DOMPurify.sanitize(rendered, {
+        USE_PROFILES: { html: true },
+        FORBID_TAGS: ["img", "video", "audio", "iframe", "object", "embed", "script", "style"],
+      });
+      setPdfPrint({ title: selectedNote.title || "Untitled", html });
+      window.setTimeout(() => {
+        window.print();
+        window.setTimeout(() => setPdfPrint(null), 2000);
+      }, 100);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Could not export the note");
+    }
+  }
+
+  async function updateCanvas(state: CanvasState) {
+    setCanvasState(state);
+    draftWrites.set("canvas", () => window.driftleaf.canvas.update(state));
     try {
       await draftWrites.flush();
     } catch (error) {
@@ -982,7 +1011,7 @@ export default function App() {
       setSelectedDatabaseId(null);
       setContent("");
       setNoteGraph({ nodes: [], edges: [], unlinkedMentions: [] });
-      setCanvasItems([]);
+      setCanvasState({ canvases: [{ id: "", name: "Workspace", items: [] }], activeCanvasId: "" });
       setPersonalization(DEFAULT_BRANCH_PERSONALIZATION);
       setGraphOpen(false);
       setCanvasOpen(false);
@@ -1043,10 +1072,15 @@ export default function App() {
     { id: "new-note", label: "New note", run: () => void handleCreateNote() },
     {
       id: "import",
-      label: "Import notes or databases (.md / .csv / .json / .zip)…",
+      label: "Import notes or databases (including Google Keep Takeout ZIP)…",
       run: () => void handleImport(),
     },
     { id: "daily-note", label: "Daily note (today)", run: () => void handleOpenDailyNote() },
+    {
+      id: "export-note-pdf",
+      label: "Export open note to PDF…",
+      run: () => void exportSelectedNotePdf(),
+    },
     { id: "note-graph", label: "Open note graph", run: () => void openGraph() },
     {
       id: "workspace-canvas",
@@ -1137,10 +1171,10 @@ export default function App() {
           />
         ) : canvasOpen ? (
           <CanvasView
-            items={canvasItems}
+            canvas={canvasState}
             notes={notes}
             databases={databases}
-            onUpdate={(items) => void updateCanvas(items)}
+            onUpdate={(state) => void updateCanvas(state)}
             onOpenNote={(id) => void openNote(id)}
             onOpenDatabase={openDatabase}
           />
@@ -1272,6 +1306,12 @@ export default function App() {
         onSearchNotes={(text) => window.driftleaf.search.query(text)}
         onClose={() => setCommandPaletteOpen(false)}
       />
+      {pdfPrint && (
+        <article className="note-pdf-print" aria-hidden="true">
+          <h1>{pdfPrint.title}</h1>
+          <div dangerouslySetInnerHTML={{ __html: pdfPrint.html }} />
+        </article>
+      )}
     </div>
   );
 }

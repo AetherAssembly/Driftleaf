@@ -3,9 +3,8 @@
 // the editor can show. The bytes cross the bridge as base64 (see DriftleafApi.attachments).
 import type { AttachmentMeta } from "../../shared/ipc";
 
-// Keep in step with ATTACHMENT_MAX_BYTES in src/main/vault.ts, which is the enforced limit;
-// this copy only lets the UI refuse an oversized file before reading it into memory.
-export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+// Keep in step with ATTACHMENT_MAX_BYTES in src/main/vault.ts.
+export const MAX_ATTACHMENT_BYTES = 512 * 1024 * 1024;
 
 const ATTACHMENT_URL =
   /^attachment:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;

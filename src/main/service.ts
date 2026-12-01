@@ -16,7 +16,7 @@ import type {
   AppDiagnostics,
   AppSettings,
   BranchPersonalization,
-  CanvasItem,
+  CanvasState,
   DatabaseExportFormat,
   DatabaseProperty,
   DatabaseRow,
@@ -611,9 +611,9 @@ export function createDriftleafService(host: ServiceHost): DriftleafService {
     },
     canvas: {
       read: serializedCommand(() => vaultModule.readCanvas(requireVault())),
-      update: serializedCommand(async (items: CanvasItem[]) => {
+      update: serializedCommand(async (state: CanvasState) => {
         const vault = requireVault();
-        await vaultModule.updateCanvas(vault, items);
+        await vaultModule.updateCanvas(vault, state);
       }),
     },
     settings: {

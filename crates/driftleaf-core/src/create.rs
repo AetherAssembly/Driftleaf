@@ -74,7 +74,7 @@ pub fn create_branch(root: &Path, passphrase: &str, template_id: &str) -> Result
         key,
         manifest: json!({
             "notes": [], "folders": [], "databases": [], "extensions": [],
-            "canvasItems": [], "trash": [], "attachments": [],
+            "canvasItems": [], "canvases": [], "activeCanvasId": "", "trash": [], "attachments": [],
             "personalization": { "displayName": "", "greetingLines": [] },
         }),
     };

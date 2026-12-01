@@ -3,7 +3,7 @@ import { BRANCH_LOCK_FILENAME } from "../shared/storage";
 // folder placement, and database metadata live in an encrypted manifest; note files
 // use opaque IDs under .driftleaf/notes rather than exposing names in paths.
 
-import { randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   access,
   cp,
@@ -21,6 +21,7 @@ import {
 import type { Dirent } from "node:fs";
 import path from "node:path";
 import AdmZip from "adm-zip";
+import { XMLParser, XMLValidator } from "fast-xml-parser";
 import {
   deriveVaultKey,
   encrypt,
@@ -36,6 +37,8 @@ import type {
   AttachmentUsage,
   BranchPersonalization,
   CanvasItem,
+  CanvasDefinition,
+  CanvasState,
   ExtensionPermission,
   ExtensionSample,
   ExtensionSummary,
@@ -583,9 +586,13 @@ export async function deleteDatabase(vault: Vault, id: string): Promise<void> {
   await assertNotLinkedFromTrash(vault, new Set([id]));
   const [meta] = databases.splice(index, 1);
   const previousCanvas = vault.manifest.canvasItems;
+  const previousCanvases = vault.manifest.canvases;
   vault.manifest.canvasItems = (previousCanvas ?? []).filter(
     (item) => item.kind !== "database" || item.targetId !== id,
   );
+  for (const canvas of vault.manifest.canvases ?? []) {
+    canvas.items = canvas.items.filter((item) => item.kind !== "database" || item.targetId !== id);
+  }
   const trash = trashFor(vault);
   const entry: TrashEntry = { kind: "database", meta, deletedAt: Date.now() };
   trash.push(entry);
@@ -594,6 +601,7 @@ export async function deleteDatabase(vault: Vault, id: string): Promise<void> {
   } catch (error) {
     databases.splice(index, 0, meta);
     vault.manifest.canvasItems = previousCanvas;
+    vault.manifest.canvases = previousCanvases;
     trash.splice(trash.indexOf(entry), 1);
     throw error;
   }
@@ -617,6 +625,8 @@ interface Manifest {
   databases?: DatabaseMeta[];
   extensions?: StoredExtension[];
   canvasItems?: CanvasItem[];
+  canvases?: CanvasDefinition[];
+  activeCanvasId?: string;
   trash?: TrashEntry[];
   attachments?: AttachmentMeta[];
   personalization?: BranchPersonalization;
@@ -988,6 +998,8 @@ function parseManifest(value: unknown): Manifest {
     databases: [],
     extensions: [],
     canvasItems: [],
+    canvases: [],
+    activeCanvasId: "",
     trash: [],
     attachments: [],
     ...(value as Manifest),
@@ -1017,6 +1029,17 @@ function parseManifest(value: unknown): Manifest {
     throw new Error("Branch index contains invalid canvas items");
   }
   validateCanvasItems(manifest.canvasItems, manifest.notes, manifest.databases ?? []);
+  if (!Array.isArray(manifest.canvases) || manifest.canvases.length === 0) {
+    manifest.canvases = [
+      { id: randomUUID(), name: "Workspace", items: manifest.canvasItems.map((item) => ({ ...item })) },
+    ];
+    manifest.activeCanvasId = manifest.canvases[0].id;
+  }
+  validateCanvasState(
+    { canvases: manifest.canvases, activeCanvasId: manifest.activeCanvasId ?? manifest.canvases[0].id },
+    manifest.notes,
+    manifest.databases ?? [],
+  );
   return manifest;
 }
 
@@ -1142,18 +1165,75 @@ function validateCanvasItems(
   }
 }
 
-export function readCanvas(vault: Vault): CanvasItem[] {
-  return (vault.manifest.canvasItems ?? []).map((item) => ({ ...item }));
+function validateCanvasState(state: CanvasState, notes: NoteMeta[], databases: DatabaseMeta[]): void {
+  if (!state || !Array.isArray(state.canvases) || state.canvases.length === 0 || state.canvases.length > 100) {
+    throw new Error("A branch must contain between 1 and 100 canvases");
+  }
+  const canvasIds = new Set<string>();
+  const names = new Set<string>();
+  for (const canvas of state.canvases) {
+    if (
+      !canvas ||
+      !/^[0-9a-f-]{36}$/i.test(canvas.id) ||
+      canvasIds.has(canvas.id) ||
+      typeof canvas.name !== "string" ||
+      !canvas.name.trim() ||
+      canvas.name.trim().length > 80 ||
+      names.has(canvas.name.trim().toLocaleLowerCase())
+    ) {
+      throw new Error("The canvas definitions are invalid");
+    }
+    canvasIds.add(canvas.id);
+    names.add(canvas.name.trim().toLocaleLowerCase());
+    validateCanvasItems(canvas.items, notes, databases);
+  }
+  if (!canvasIds.has(state.activeCanvasId)) {
+    throw new Error("The active canvas is invalid");
+  }
 }
 
-export async function updateCanvas(vault: Vault, items: CanvasItem[]): Promise<void> {
-  validateCanvasItems(items, vault.manifest.notes, databasesFor(vault));
+export function readCanvas(vault: Vault): CanvasState {
+  if (!Array.isArray(vault.manifest.canvases) || vault.manifest.canvases.length === 0) {
+    const id = randomUUID();
+    vault.manifest.canvases = [{ id, name: "Workspace", items: [...(vault.manifest.canvasItems ?? [])] }];
+    vault.manifest.activeCanvasId = id;
+  }
+  const canvases = vault.manifest.canvases.map((canvas) => ({
+    ...canvas,
+    items: canvas.items.map((item) => ({ ...item })),
+  }));
+  return {
+    canvases,
+    activeCanvasId:
+      vault.manifest.canvases.some((canvas) => canvas.id === vault.manifest.activeCanvasId)
+        ? vault.manifest.activeCanvasId!
+        : canvases[0].id,
+  };
+}
+
+export async function updateCanvas(vault: Vault, state: CanvasState): Promise<void> {
+  validateCanvasState(state, vault.manifest.notes, databasesFor(vault));
+  const normalized = {
+    ...state,
+    canvases: state.canvases.map((canvas) => ({
+      ...canvas,
+      name: canvas.name.trim(),
+      items: canvas.items.map((item) => ({ ...item })),
+    })),
+  };
   const previous = vault.manifest.canvasItems;
-  vault.manifest.canvasItems = items.map((item) => ({ ...item }));
+  const previousCanvases = vault.manifest.canvases;
+  const previousActive = vault.manifest.activeCanvasId;
+  vault.manifest.canvases = normalized.canvases;
+  vault.manifest.activeCanvasId = normalized.activeCanvasId;
+  vault.manifest.canvasItems =
+    normalized.canvases.find((canvas) => canvas.id === normalized.activeCanvasId)?.items ?? [];
   try {
     await writeManifest(vault.rootPath, vault.manifest, vault.key);
   } catch (error) {
     vault.manifest.canvasItems = previous;
+    vault.manifest.canvases = previousCanvases;
+    vault.manifest.activeCanvasId = previousActive;
     throw error;
   }
 }
@@ -1546,6 +1626,11 @@ export async function reconcileVault(vault: Vault): Promise<VaultRecoveryReport>
   vault.manifest.canvasItems = previousCanvas.filter((item) =>
     item.kind === "note" ? validNoteIds.has(item.targetId) : validDatabaseIds.has(item.targetId),
   );
+  for (const canvas of vault.manifest.canvases ?? []) {
+    canvas.items = canvas.items.filter((item) =>
+      item.kind === "note" ? validNoteIds.has(item.targetId) : validDatabaseIds.has(item.targetId),
+    );
+  }
   const canvasChanged = vault.manifest.canvasItems.length !== previousCanvas.length;
 
   if (!isEmptyReport(report) || canvasChanged || trashChanged) {
@@ -1850,24 +1935,41 @@ async function inspectVaultData(
   let damagedAttachments = 0;
   for (const attachment of attachmentMetas) {
     try {
-      const bytes = await readFile(attachmentPath(rootPath, attachment.id));
-      decrypt(unpackPayload(bytes), key);
+      if (attachment.chunkCount && attachment.chunkCount > 0) {
+        if (!attachment.chunkSize || attachment.chunkSize <= 0) throw new Error("invalid chunks");
+        for (let index = 0; index < attachment.chunkCount; index++) {
+          const bytes = await readFile(attachmentChunkPath(rootPath, attachment.id, index));
+          decrypt(unpackPayload(bytes), key);
+        }
+      } else {
+        const bytes = await readFile(attachmentPath(rootPath, attachment.id));
+        decrypt(unpackPayload(bytes), key);
+      }
     } catch {
       damagedAttachments++;
     }
   }
-  const expectedAttachmentFiles = new Set(attachmentMetas.map((item) => `${item.id}.enc`));
+  const expectedAttachmentFiles = new Set(
+    attachmentMetas.flatMap((item) =>
+      item.chunkCount && item.chunkCount > 0
+        ? [`${item.id}.chunks`]
+        : [`${item.id}.enc`],
+    ),
+  );
   const orphanAttachmentFiles = await readdir(path.join(rootPath, DRIFTLEAF_DIR, "attachments"), {
     withFileTypes: true,
   })
     .then(
       (entries) =>
-        entries.filter(
-          (entry) =>
-            entry.isFile() &&
-            entry.name.endsWith(".enc") &&
-            !expectedAttachmentFiles.has(entry.name),
-        ).length,
+        entries.filter((entry) => {
+          if (entry.isFile() && entry.name.endsWith(".enc")) {
+            return !expectedAttachmentFiles.has(entry.name);
+          }
+          if (entry.isDirectory() && entry.name.endsWith(".chunks")) {
+            return !expectedAttachmentFiles.has(entry.name);
+          }
+          return false;
+        }).length,
     )
     .catch(() => 0);
   addCheck(
@@ -2174,7 +2276,8 @@ export async function purgeExpiredTrash(
 // Markdown image or link, so the note text stays portable and the bytes never sit in a note.
 // ---------------------------------------------------------------------------------------
 
-export const ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024;
+export const ATTACHMENT_MAX_BYTES = 512 * 1024 * 1024;
+export const ATTACHMENT_CHUNK_BYTES = 4 * 1024 * 1024;
 // An attachment is added the moment it is pasted, but the note that refers to it is only
 // saved a moment later (or not at all if that save fails and is retried). Cleanup therefore
 // never touches anything this recent.
@@ -2189,6 +2292,13 @@ function attachmentsFor(vault: Vault): AttachmentMeta[] {
 function attachmentPath(rootPath: string, id: string): string {
   if (!/^[0-9a-f-]{36}$/i.test(id)) throw new Error("Invalid attachment ID");
   return path.join(rootPath, DRIFTLEAF_DIR, "attachments", `${id}.enc`);
+}
+
+function attachmentChunkPath(rootPath: string, id: string, index: number): string {
+  if (!/^[0-9a-f-]{36}$/i.test(id) || !Number.isInteger(index) || index < 0) {
+    throw new Error("Invalid attachment chunk");
+  }
+  return path.join(rootPath, DRIFTLEAF_DIR, "attachments", `${id}.chunks`, `${index}.enc`);
 }
 
 function validAttachmentMeta(value: unknown): value is AttachmentMeta {
@@ -2279,16 +2389,47 @@ export async function addAttachment(
     size: data.length,
     createdAt: Date.now(),
   };
-  const filePath = attachmentPath(vault.rootPath, meta.id);
-  await mkdir(path.dirname(filePath), { recursive: true });
-  await writeFileAtomic(filePath, packPayload(encrypt(data, vault.key)));
+  const useChunks = data.length > ATTACHMENT_CHUNK_BYTES;
+  const writtenChunks: string[] = [];
+  if (useChunks) {
+    meta.chunkSize = ATTACHMENT_CHUNK_BYTES;
+    meta.chunkCount = Math.ceil(data.length / ATTACHMENT_CHUNK_BYTES);
+  }
+  await mkdir(path.join(vault.rootPath, DRIFTLEAF_DIR, "attachments"), { recursive: true });
+  try {
+    if (useChunks) {
+      const chunkDirectory = path.dirname(attachmentChunkPath(vault.rootPath, meta.id, 0));
+      await mkdir(chunkDirectory, { recursive: true });
+      for (let index = 0; index < (meta.chunkCount ?? 0); index++) {
+        const start = index * ATTACHMENT_CHUNK_BYTES;
+        const chunk = data.subarray(start, Math.min(start + ATTACHMENT_CHUNK_BYTES, data.length));
+        const chunkPath = attachmentChunkPath(vault.rootPath, meta.id, index);
+        await writeFileAtomic(chunkPath, packPayload(encrypt(chunk, vault.key)));
+        writtenChunks.push(chunkPath);
+      }
+    } else {
+      await writeFileAtomic(
+        attachmentPath(vault.rootPath, meta.id),
+        packPayload(encrypt(data, vault.key)),
+      );
+    }
+  } catch (error) {
+    await Promise.all(
+      writtenChunks.map((chunkPath) => rm(chunkPath, { force: true }).catch(() => {})),
+    );
+    throw error;
+  }
   const attachments = attachmentsFor(vault);
   attachments.push(meta);
   try {
     await writeManifest(vault.rootPath, vault.manifest, vault.key);
   } catch (error) {
     attachments.splice(attachments.indexOf(meta), 1);
-    await rm(filePath, { force: true }).catch(() => {});
+    if (useChunks) {
+      await rm(path.dirname(writtenChunks[0]), { recursive: true, force: true }).catch(() => {});
+    } else {
+      await rm(attachmentPath(vault.rootPath, meta.id), { force: true }).catch(() => {});
+    }
     throw error;
   }
   return meta;
@@ -2300,19 +2441,42 @@ export async function readAttachment(
 ): Promise<{ meta: AttachmentMeta; data: Buffer }> {
   const meta = attachmentsFor(vault).find((item) => item.id === id);
   if (!meta) throw new Error("Attachment not found");
-  let bytes: Buffer;
-  try {
-    bytes = await readFile(attachmentPath(vault.rootPath, id));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      throw new Error("This attachment's encrypted file is missing", { cause: error });
+  if (meta.chunkCount && meta.chunkCount > 0) {
+    if (!meta.chunkSize || meta.chunkSize <= 0 || meta.chunkCount > Math.ceil(meta.size / meta.chunkSize)) {
+      throw new Error("This attachment's chunk metadata is invalid");
     }
-    throw error;
-  }
-  try {
-    return { meta, data: decrypt(unpackPayload(bytes), vault.key) };
-  } catch {
-    throw new Error("Attachment is corrupted and cannot be decrypted");
+    const chunks: Buffer[] = [];
+    try {
+      for (let index = 0; index < meta.chunkCount; index++) {
+        const bytes = await readFile(attachmentChunkPath(vault.rootPath, id, index));
+        chunks.push(decrypt(unpackPayload(bytes), vault.key));
+      }
+      const data = Buffer.concat(chunks, meta.size);
+      if (data.length !== meta.size) {
+        throw new Error("chunk size mismatch");
+      }
+      return { meta, data };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        throw new Error("This attachment's encrypted chunk is missing", { cause: error });
+      }
+      throw new Error("Attachment is corrupted and cannot be decrypted", { cause: error });
+    }
+  } else {
+    let bytes: Buffer;
+    try {
+      bytes = await readFile(attachmentPath(vault.rootPath, id));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        throw new Error("This attachment's encrypted file is missing", { cause: error });
+      }
+      throw error;
+    }
+    try {
+      return { meta, data: decrypt(unpackPayload(bytes), vault.key) };
+    } catch {
+      throw new Error("Attachment is corrupted and cannot be decrypted");
+    }
   }
 }
 
@@ -2398,7 +2562,13 @@ export async function removeAttachment(vault: Vault, id: string): Promise<void> 
     vault.manifest.attachments = previous;
     throw error;
   }
-  await rm(attachmentPath(vault.rootPath, id), { force: true });
+  await Promise.all([
+    rm(attachmentPath(vault.rootPath, id), { force: true }),
+    rm(path.join(path.dirname(attachmentPath(vault.rootPath, id)), `${id}.chunks`), {
+      recursive: true,
+      force: true,
+    }),
+  ]);
 }
 
 export async function removeUnusedAttachments(
@@ -2416,7 +2586,13 @@ export async function removeUnusedAttachments(
     throw error;
   }
   await Promise.all(
-    unused.map((item) => rm(attachmentPath(vault.rootPath, item.id), { force: true })),
+    unused.flatMap((item) => [
+      rm(attachmentPath(vault.rootPath, item.id), { force: true }),
+      rm(path.join(path.dirname(attachmentPath(vault.rootPath, item.id)), `${item.id}.chunks`), {
+        recursive: true,
+        force: true,
+      }),
+    ]),
   );
   return { removed: unused.length, bytes: unused.reduce((total, item) => total + item.size, 0) };
 }
@@ -2660,9 +2836,13 @@ export async function deleteNote(vault: Vault, id: string): Promise<void> {
   if (index === -1) throw new Error(`Note not found: ${id}`);
   const [meta] = vault.manifest.notes.splice(index, 1);
   const previousCanvas = vault.manifest.canvasItems;
+  const previousCanvases = vault.manifest.canvases;
   vault.manifest.canvasItems = (previousCanvas ?? []).filter(
     (item) => item.kind !== "note" || item.targetId !== id,
   );
+  for (const canvas of vault.manifest.canvases ?? []) {
+    canvas.items = canvas.items.filter((item) => item.kind !== "note" || item.targetId !== id);
+  }
   const trash = trashFor(vault);
   const entry: TrashEntry = { kind: "note", meta, deletedAt: Date.now() };
   trash.push(entry);
@@ -2671,6 +2851,7 @@ export async function deleteNote(vault: Vault, id: string): Promise<void> {
   } catch (err) {
     vault.manifest.notes.splice(index, 0, meta);
     vault.manifest.canvasItems = previousCanvas;
+    vault.manifest.canvases = previousCanvases;
     trash.splice(trash.indexOf(entry), 1);
     throw err;
   }
@@ -2799,6 +2980,7 @@ export async function deleteFolder(vault: Vault, folderPath: string): Promise<st
   const prevFolders = vault.manifest.folders;
   const prevDatabases = [...databasesFor(vault)];
   const prevCanvas = vault.manifest.canvasItems;
+  const prevCanvases = vault.manifest.canvases;
   const prevTrash = trashFor(vault);
   const deletedAt = Date.now();
   vault.manifest.trash = [
@@ -2821,6 +3003,13 @@ export async function deleteFolder(vault: Vault, folderPath: string): Promise<st
       ? !deletedNoteIds.has(item.targetId)
       : !deletedDatabaseIds.has(item.targetId),
   );
+  for (const canvas of vault.manifest.canvases ?? []) {
+    canvas.items = canvas.items.filter((item) =>
+      item.kind === "note"
+        ? !deletedNoteIds.has(item.targetId)
+        : !deletedDatabaseIds.has(item.targetId),
+    );
+  }
   try {
     await writeManifest(vault.rootPath, vault.manifest, vault.key);
   } catch (err) {
@@ -2828,6 +3017,7 @@ export async function deleteFolder(vault: Vault, folderPath: string): Promise<st
     vault.manifest.folders = prevFolders;
     vault.manifest.databases = prevDatabases;
     vault.manifest.canvasItems = prevCanvas;
+    vault.manifest.canvases = prevCanvases;
     vault.manifest.trash = prevTrash;
     throw err;
   }
@@ -2853,9 +3043,9 @@ export interface ImportResult {
   skipped: string[]; // "<name> (<reason>)" entries for files/entries that couldn't be imported
 }
 
-// Imports a mix of .md files and .zip archives (each .md inside imported as its own note,
-// preserving the archive's internal folder structure under targetFolder). One bad file/entry
-// doesn't abort the rest of the batch — failures are collected in `skipped` instead of thrown.
+// Imports Markdown, Evernote ENEX, database files, and ZIP archives. ZIP paths are preserved
+// under targetFolder. One bad file/entry doesn't abort the rest of the batch — failures are
+// collected in `skipped` instead of thrown.
 export async function importFiles(
   vault: Vault,
   filePaths: string[],
@@ -2881,6 +3071,10 @@ export async function importFiles(
         imported.push(...result.imported);
         importedDatabases.push(...result.importedDatabases);
         skipped.push(...result.skipped);
+      } else if (ext === ".enex") {
+        const result = await importEnexFile(vault, filePath, targetFolder);
+        imported.push(...result.imported);
+        skipped.push(...result.skipped);
       } else if (ext === ".csv" || ext === ".json") {
         const fileStat = await stat(filePath);
         if (fileStat.size > MAX_IMPORT_ENTRY_BYTES) {
@@ -2896,21 +3090,30 @@ export async function importFiles(
         }
         const text = decodeStrictUtf8(bytes);
         const title = path.basename(filePath, ext) || "Untitled database";
-        const parsed =
-          ext === ".csv" ? parseCsvDatabase(text, title) : parseJsonDatabase(text, title);
-        const meta = await createDatabase(
-          vault,
-          parsed.title,
-          targetFolder,
-          parsed.properties,
-          parsed.rows,
-          parsed.views,
-          parsed.activeViewId,
-        );
+        if (ext === ".json") {
+          const json: unknown = JSON.parse(text);
+          const keepNote = googleKeepNote(json);
+          if (keepNote) {
+            imported.push(
+              await importGoogleKeepNote(
+                vault,
+                keepNote,
+                title,
+                targetFolder,
+                async () => null,
+                skipped,
+                baseName,
+              ),
+            );
+            continue;
+          }
+        }
+        const parsed = ext === ".csv" ? parseCsvDatabase(text, title) : parseJsonDatabase(text, title);
+        const meta = await createDatabase(vault, parsed.title, targetFolder, parsed.properties, parsed.rows, parsed.views, parsed.activeViewId);
         importedDatabases.push(meta);
       } else {
         skipped.push(
-          `${baseName} (unsupported file type — only .md, .csv, .json, and .zip can be imported)`,
+          `${baseName} (unsupported file type — only .md, .csv, .json, .zip, and .enex can be imported)`,
         );
       }
     } catch (err) {
@@ -2927,6 +3130,246 @@ export async function importFiles(
 // their content.
 const MAX_IMPORT_ENTRIES = 20_000;
 const MAX_IMPORT_ENTRY_BYTES = 20 * 1024 * 1024; // 20MB — generous for a markdown note
+const MAX_ENEX_FILE_BYTES = 100 * 1024 * 1024;
+const MAX_KEEP_ATTACHMENT_BYTES = 512 * 1024 * 1024;
+const ENEX_XML_PARSER = new XMLParser({
+  ignoreAttributes: false,
+  attributeNamePrefix: "@_",
+  cdataPropName: "#cdata",
+  textNodeName: "#text",
+  parseTagValue: false,
+  trimValues: false,
+  isArray: (name) => name === "note" || name === "resource",
+});
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function googleKeepNote(value: unknown): Record<string, unknown> | null {
+  if (!isRecord(value)) return null;
+  return typeof value["textContent"] === "string" || Array.isArray(value["listContent"])
+    ? value
+    : null;
+}
+
+function markdownLabel(value: string): string {
+  return value.replace(/([\\[\]])/g, "\\$1");
+}
+
+function googleKeepContent(
+  note: Record<string, unknown>,
+  attachments: Array<{ name: string; meta: AttachmentMeta | null }>,
+): string {
+  const content = typeof note["textContent"] === "string" ? note["textContent"] : "";
+  const listContent = Array.isArray(note["listContent"])
+    ? note["listContent"]
+        .filter(isRecord)
+        .map((item) => {
+          const text = typeof item["text"] === "string" ? item["text"] : "";
+          const checked = item["isChecked"] === true ? "x" : " ";
+          return `- [${checked}] ${text.replace(/\n/g, "\n  ")}`;
+        })
+        .join("\n")
+    : "";
+  const parts = [content, listContent].filter((part) => part.length > 0);
+  const importedAttachments = attachments.map(({ name, meta }) => {
+    const label = markdownLabel(name);
+    if (!meta) return `- [Attachment unavailable: ${label}]`;
+    const reference = `attachment:${meta.id}`;
+    return meta.mimeType.startsWith("image/")
+      ? `- ![${label}](${reference})`
+      : `- [${label}](${reference})`;
+  });
+  if (importedAttachments.length > 0) {
+    parts.push(`Attachments:\n${importedAttachments.join("\n")}`);
+  }
+  const labels = Array.isArray(note["labels"])
+    ? note["labels"]
+        .filter(isRecord)
+        .map((label) => label["name"])
+        .filter((name): name is string => typeof name === "string" && name.trim().length > 0)
+    : [];
+  if (labels.length > 0) parts.push(`Labels: ${labels.join(", ")}`);
+  const flags: string[] = [];
+  if (note["isArchived"] === true) flags.push("Archived");
+  if (note["isPinned"] === true) flags.push("Pinned");
+  if (flags.length > 0) parts.push(`Google Keep status: ${flags.join(", ")}`);
+  return parts.join("\n\n");
+}
+
+async function importGoogleKeepNote(
+  vault: Vault,
+  note: Record<string, unknown>,
+  fallbackTitle: string,
+  targetFolder: string,
+  loadAttachment: (
+    filePath: string,
+    name: string,
+    mimeType: string,
+  ) => Promise<AttachmentMeta | null>,
+  skipped: string[],
+  sourceName: string,
+): Promise<NoteMeta> {
+  if (note["isTrashed"] === true) throw new Error("trashed Google Keep notes are not imported");
+  const noteTitle =
+    (typeof note["title"] === "string" && note["title"].trim()) ||
+    fallbackTitle ||
+    "Untitled Google Keep note";
+  const attachments: Array<{ name: string; meta: AttachmentMeta | null }> = [];
+  const sourceAttachments = Array.isArray(note["attachments"]) ? note["attachments"] : [];
+  for (const [index, attachment] of sourceAttachments.entries()) {
+    if (!isRecord(attachment)) continue;
+    const filePath = typeof attachment["filePath"] === "string" ? attachment["filePath"] : "";
+    const name = filePath ? path.posix.basename(filePath.replace(/\\/g, "/")) : `Attachment ${index + 1}`;
+    const mimeType =
+      typeof attachment["mimetype"] === "string"
+        ? attachment["mimetype"]
+        : typeof attachment["mimeType"] === "string"
+          ? attachment["mimeType"]
+          : "application/octet-stream";
+    let meta: AttachmentMeta | null = null;
+    let failureReason: string | null = null;
+    if (filePath) {
+      try {
+        meta = await loadAttachment(filePath, name, mimeType);
+      } catch (error) {
+        failureReason = error instanceof Error ? error.message : "attachment import failed";
+      }
+    }
+    if (!meta) {
+      skipped.push(
+        `${sourceName} / ${name} (${failureReason ?? "attachment not found; import the Takeout ZIP to include it"})`,
+      );
+    }
+    attachments.push({ name, meta });
+  }
+  await ensureFolderChain(vault, targetFolder);
+  const meta = await createNote(vault, targetFolder, noteTitle);
+  await writeNote(vault, meta.id, googleKeepContent(note, attachments));
+  return meta;
+}
+
+function xmlText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (!isRecord(value)) return "";
+  const cdata = value["#cdata"];
+  if (typeof cdata === "string") return cdata;
+  const text = value["#text"];
+  return typeof text === "string" ? text : "";
+}
+
+function enexBody(content: string): string {
+  const match = /<en-note\b[^>]*>([\s\S]*?)<\/en-note\s*>/i.exec(content);
+  return match?.[1] ?? content;
+}
+
+function enexAttribute(attributes: string, name: string): string | null {
+  const match = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(["'])(.*?)\\1`, "i").exec(attributes);
+  return match?.[2] ?? null;
+}
+
+function enexMarkdown(content: string, resources: Map<string, AttachmentMeta>): string {
+  return enexBody(content)
+    .replace(/<en-media\b([^>]*)\/?\s*>/gi, (_tag, attributes: string) => {
+      const hash = enexAttribute(attributes, "hash")?.toLowerCase();
+      const attachment = hash ? resources.get(hash) : undefined;
+      if (!attachment) return "[Evernote attachment unavailable]";
+      const label = attachment.name.replace(/([\\[\]])/g, "\\$1");
+      const reference = `attachment:${attachment.id}`;
+      return attachment.mimeType.startsWith("image/")
+        ? `![${label}](${reference})`
+        : `[${label}](${reference})`;
+    })
+    .replace(/<en-todo\b([^>]*)\/?\s*>/gi, (_tag, attributes: string) =>
+      /\bchecked\s*=\s*["']true["']/i.test(attributes) ? "[x]" : "[ ]",
+    );
+}
+
+async function importEnexFile(
+  vault: Vault,
+  filePath: string,
+  targetFolder: string,
+): Promise<ImportResult> {
+  const result: ImportResult = { imported: [], importedDatabases: [], skipped: [] };
+  const baseName = path.basename(filePath);
+  const fileStat = await stat(filePath);
+  if (fileStat.size > MAX_ENEX_FILE_BYTES) {
+    result.skipped.push(`${baseName} (file too large to import — over 100 MB)`);
+    return result;
+  }
+  const bytes = await readFile(filePath);
+  if (bytes.length > MAX_ENEX_FILE_BYTES) {
+    result.skipped.push(`${baseName} (file too large to import — over 100 MB)`);
+    return result;
+  }
+  const source = decodeStrictUtf8(bytes);
+  const validation = XMLValidator.validate(source);
+  if (validation !== true) {
+    throw new Error(`invalid ENEX XML: ${validation.err.msg}`);
+  }
+  const document: unknown = ENEX_XML_PARSER.parse(source);
+  const root = isRecord(document) && isRecord(document["en-export"]) ? document["en-export"] : null;
+  const notes = root?.["note"];
+  if (!Array.isArray(notes)) throw new Error("file does not contain any Evernote notes");
+
+  const importedResources = new Map<string, AttachmentMeta>();
+  for (const [index, noteValue] of notes.entries()) {
+    if (!isRecord(noteValue)) {
+      result.skipped.push(`${baseName} (note ${index + 1} is malformed)`);
+      continue;
+    }
+    const title = xmlText(noteValue["title"]).trim() || "Untitled Evernote note";
+    const resources = new Map<string, AttachmentMeta>();
+    const resourceValues = Array.isArray(noteValue["resource"])
+      ? noteValue["resource"]
+      : noteValue["resource"] === undefined
+        ? []
+        : [noteValue["resource"]];
+
+    for (const [resourceIndex, resourceValue] of resourceValues.entries()) {
+      if (!isRecord(resourceValue)) continue;
+      const encodedData = xmlText(resourceValue["data"]).replace(/\s/g, "");
+      const attributes = isRecord(resourceValue["resource-attributes"])
+        ? resourceValue["resource-attributes"]
+        : {};
+      const name = xmlText(attributes["file-name"]) || `Evernote attachment ${resourceIndex + 1}`;
+      const mimeType = xmlText(resourceValue["mime"]) || "application/octet-stream";
+      if (
+        encodedData.length > Math.ceil(ATTACHMENT_MAX_BYTES / 3) * 4 + 4 ||
+        !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encodedData)
+      ) {
+        result.skipped.push(`${title} / ${name} (invalid or oversized resource data)`);
+        continue;
+      }
+      const data = Buffer.from(encodedData, "base64");
+      const hash = createHash("md5").update(data).digest("hex");
+      try {
+        const attachment =
+          importedResources.get(hash) ??
+          (await addAttachment(vault, name, mimeType, data));
+        importedResources.set(hash, attachment);
+        resources.set(hash, attachment);
+      } catch (error) {
+        result.skipped.push(
+          `${title} / ${name} (${error instanceof Error ? error.message : "resource import failed"})`,
+        );
+      }
+    }
+
+    try {
+      await ensureFolderChain(vault, targetFolder);
+      const meta = await createNote(vault, targetFolder, title);
+      await writeNote(vault, meta.id, enexMarkdown(xmlText(noteValue["content"]), resources));
+      result.imported.push(meta);
+    } catch (error) {
+      result.skipped.push(
+        `${title} (${error instanceof Error ? error.message : "note import failed"})`,
+      );
+    }
+  }
+  return result;
+}
 
 async function importZipArchive(
   vault: Vault,
@@ -2974,6 +3417,50 @@ export async function importTemplateArchive(
     `${safeName}.zip`,
     `Community templates/${safeName}`,
   );
+}
+
+function safeKeepArchivePath(value: string): string {
+  const normalizedSeparators = value.replace(/\\/g, "/");
+  if (
+    path.posix.isAbsolute(normalizedSeparators) ||
+    /^[a-z]:/i.test(normalizedSeparators) ||
+    normalizedSeparators.split("/").includes("..")
+  ) {
+    throw new Error("unsafe attachment path in Takeout archive");
+  }
+  const normalized = path.posix.normalize(normalizedSeparators);
+  if (!normalized || normalized === ".") {
+    throw new Error("invalid attachment path in Takeout archive");
+  }
+  return normalized;
+}
+
+function findKeepArchiveEntry(
+  entries: ReturnType<AdmZip["getEntries"]>,
+  notePath: string,
+  reference: string,
+): (typeof entries)[number] | null {
+  const normalizedReference = safeKeepArchivePath(reference);
+  const normalizedNotePath = safeKeepArchivePath(notePath);
+  const relativePath = path.posix.join(path.posix.dirname(normalizedNotePath), normalizedReference);
+  const safeEntries = entries.flatMap((entry) => {
+    if (entry.isDirectory) return [];
+    try {
+      return [{ entry, name: safeKeepArchivePath(entry.entryName) }];
+    } catch {
+      return [];
+    }
+  });
+  for (const candidate of [normalizedReference, relativePath]) {
+    const exact = safeEntries.find((item) => item.name === candidate);
+    if (exact) return exact.entry;
+  }
+  for (const candidate of [normalizedReference, relativePath]) {
+    const suffixMatches = safeEntries.filter((item) => item.name.endsWith(`/${candidate}`));
+    if (suffixMatches.length === 1) return suffixMatches[0].entry;
+    if (suffixMatches.length > 1) throw new Error("ambiguous attachment path in Takeout archive");
+  }
+  return null;
 }
 
 async function importZipEntries(
@@ -3029,6 +3516,33 @@ async function importZipEntries(
         await writeNote(vault, meta.id, content);
         imported.push(meta);
       } else {
+        if (ext === ".json") {
+          const keepNote = googleKeepNote(JSON.parse(content) as unknown);
+          if (keepNote) {
+            const meta = await importGoogleKeepNote(
+              vault,
+              keepNote,
+              title,
+              targetFolder,
+              async (filePath, name, mimeType) => {
+                const attachmentEntry = findKeepArchiveEntry(entries, relPath, filePath);
+                if (!attachmentEntry) return null;
+                if (attachmentEntry.header.size > MAX_KEEP_ATTACHMENT_BYTES) {
+                  throw new Error("attachment exceeds the 512 MiB size limit");
+                }
+                const data = attachmentEntry.getData();
+                if (data.length > MAX_KEEP_ATTACHMENT_BYTES) {
+                  throw new Error("attachment exceeds the 512 MiB size limit");
+                }
+                return addAttachment(vault, name, mimeType, data);
+              },
+              skipped,
+              entry.entryName,
+            );
+            imported.push(meta);
+            continue;
+          }
+        }
         const parsed =
           ext === ".csv" ? parseCsvDatabase(content, title) : parseJsonDatabase(content, title);
         const meta = await createDatabase(

@@ -235,6 +235,20 @@ impl Branch {
                 if item["kind"] == "note" { valid_note_ids.contains(target) } else { live_database_ids.contains(target) }
             });
         }
+        if let Some(canvases) = self.manifest["canvases"].as_array_mut() {
+            for canvas in canvases {
+                if let Some(items) = canvas["items"].as_array_mut() {
+                    items.retain(|item| {
+                        let target = item["targetId"].as_str().unwrap_or_default();
+                        if item["kind"] == "note" {
+                            valid_note_ids.contains(target)
+                        } else {
+                            live_database_ids.contains(target)
+                        }
+                    });
+                }
+            }
+        }
         self.write_manifest()?;
         Ok(json!({
             "renamedLegacy": renamed_legacy,

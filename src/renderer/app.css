@@ -3071,3 +3071,57 @@ body {
 .editor__codemirror .cm-editor .cm-content .cm-searchMatch span {
   color: inherit;
 }
+
+.note-pdf-print {
+  display: none;
+}
+
+.canvas-view__canvases {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  .note-pdf-print,
+  .note-pdf-print * {
+    visibility: visible;
+  }
+  .note-pdf-print {
+    display: block;
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    color: #111;
+    background: #fff;
+    font-family: Georgia, "Times New Roman", serif;
+    font-size: 12pt;
+    line-height: 1.55;
+  }
+  .note-pdf-print h1 {
+    margin: 0 0 24px;
+    font-size: 24pt;
+  }
+  .note-pdf-print pre {
+    white-space: pre-wrap;
+    border: 1px solid #ccc;
+    padding: 8px;
+  }
+  .note-pdf-print table {
+    border-collapse: collapse;
+  }
+  .note-pdf-print th,
+  .note-pdf-print td {
+    border: 1px solid #999;
+    padding: 4px 8px;
+  }
+  .ae-modal,
+  .toast,
+  .command-palette {
+    display: none !important;
+  }
+}

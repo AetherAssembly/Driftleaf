@@ -149,7 +149,7 @@ export const tauriDriftleafApi: DriftleafApi = {
   },
   canvas: {
     read: () => call("canvas.read"),
-    update: (items) => call("canvas.update", items),
+    update: (state) => call("canvas.update", state),
   },
   settings: {
     read: () => call("settings.read"),

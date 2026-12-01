@@ -210,6 +210,8 @@ export interface AttachmentMeta {
   mimeType: string;
   size: number;
   createdAt: number;
+  chunkSize?: number;
+  chunkCount?: number;
 }
 
 // An attachment together with the notes that refer to it (live or in Trash).
@@ -287,6 +289,17 @@ export interface CanvasItem {
   targetId: string;
   x: number;
   y: number;
+}
+
+export interface CanvasDefinition {
+  id: string;
+  name: string;
+  items: CanvasItem[];
+}
+
+export interface CanvasState {
+  canvases: CanvasDefinition[];
+  activeCanvasId: string;
 }
 
 // Reported after every unlock: what reconcileVault() found and self-healed by cross-checking
@@ -400,8 +413,8 @@ export interface DriftleafApi {
     remove(id: string): Promise<void>;
   };
   canvas: {
-    read(): Promise<CanvasItem[]>;
-    update(items: CanvasItem[]): Promise<void>;
+    read(): Promise<CanvasState>;
+    update(state: CanvasState): Promise<void>;
   };
   settings: {
     read(): Promise<AppSettings>;

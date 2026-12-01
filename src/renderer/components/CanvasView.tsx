@@ -1,12 +1,12 @@
 import { useState } from "react";
 import { Button } from "@aetherAssembly/ui";
-import type { CanvasItem, DatabaseMeta, NoteMeta } from "../../shared/ipc";
+import type { CanvasState, CanvasItem, DatabaseMeta, NoteMeta } from "../../shared/ipc";
 
 interface CanvasViewProps {
-  items: CanvasItem[];
+  canvas: CanvasState;
   notes: NoteMeta[];
   databases: DatabaseMeta[];
-  onUpdate: (items: CanvasItem[]) => void;
+  onUpdate: (canvas: CanvasState) => void;
   onOpenNote: (id: string) => void;
   onOpenDatabase: (id: string) => void;
 }
@@ -25,7 +25,7 @@ const visuallyHiddenStyle: React.CSSProperties = {
 const KEYBOARD_MOVE_STEP = 24;
 
 export function CanvasView({
-  items,
+  canvas,
   notes,
   databases,
   onUpdate,
@@ -35,6 +35,19 @@ export function CanvasView({
   const [selectedNoteId, setSelectedNoteId] = useState("");
   const [selectedDatabaseId, setSelectedDatabaseId] = useState("");
   const [announcement, setAnnouncement] = useState("");
+  const active =
+    canvas.canvases.find((entry) => entry.id === canvas.activeCanvasId) ?? canvas.canvases[0];
+  const items = active?.items ?? [];
+
+  function updateActiveItems(nextItems: CanvasItem[]) {
+    if (!active) return;
+    onUpdate({
+      ...canvas,
+      canvases: canvas.canvases.map((entry) =>
+        entry.id === active.id ? { ...entry, items: nextItems } : entry,
+      ),
+    });
+  }
 
   function add(kind: CanvasItem["kind"], targetId: string) {
     if (!targetId || items.some((item) => item.kind === kind && item.targetId === targetId)) return;
@@ -47,7 +60,7 @@ export function CanvasView({
       x: 48 + column * 310,
       y: 48 + row * 225,
     };
-    onUpdate([...items, item]);
+    updateActiveItems([...items, item]);
     if (kind === "note") setSelectedNoteId("");
     else setSelectedDatabaseId("");
   }
@@ -56,7 +69,7 @@ export function CanvasView({
     const bounds = event.currentTarget.getBoundingClientRect();
     const x = Math.max(0, Math.min(10_000, event.clientX - bounds.left + event.currentTarget.scrollLeft));
     const y = Math.max(0, Math.min(10_000, event.clientY - bounds.top + event.currentTarget.scrollTop));
-    onUpdate(items.map((item) => (item.id === id ? { ...item, x, y } : item)));
+    updateActiveItems(items.map((item) => (item.id === id ? { ...item, x, y } : item)));
   }
 
   // Keyboard-only alternative to the drag handlers above — arrow keys nudge the card,
@@ -67,7 +80,7 @@ export function CanvasView({
     if (!item) return;
     const x = Math.max(0, Math.min(10_000, item.x + dx));
     const y = Math.max(0, Math.min(10_000, item.y + dy));
-    onUpdate(items.map((entry) => (entry.id === id ? { ...entry, x, y } : entry)));
+    updateActiveItems(items.map((entry) => (entry.id === id ? { ...entry, x, y } : entry)));
     setAnnouncement(`${label} moved to ${x}, ${y}`);
   }
 
@@ -104,6 +117,50 @@ export function CanvasView({
   const stageWidth = Math.max(1400, ...items.map((item) => item.x + 350));
   const stageHeight = Math.max(900, ...items.map((item) => item.y + 300));
 
+  function createCanvas() {
+    const name = window.prompt("Canvas name", "Untitled canvas")?.trim();
+    if (!name || name.length > 80) return;
+    if (canvas.canvases.some((entry) => entry.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
+      setAnnouncement("Canvas names must be unique");
+      return;
+    }
+    const id = crypto.randomUUID();
+    onUpdate({
+      canvases: [...canvas.canvases, { id, name, items: [] }],
+      activeCanvasId: id,
+    });
+  }
+
+  function renameCanvas() {
+    if (!active) return;
+    const name = window.prompt("Rename canvas", active.name)?.trim();
+    if (!name || name.length > 80) return;
+    if (
+      canvas.canvases.some(
+        (entry) => entry.id !== active.id && entry.name.toLocaleLowerCase() === name.toLocaleLowerCase(),
+      )
+    ) {
+      setAnnouncement("Canvas names must be unique");
+      return;
+    }
+    onUpdate({
+      ...canvas,
+      canvases: canvas.canvases.map((entry) =>
+        entry.id === active.id ? { ...entry, name } : entry,
+      ),
+    });
+  }
+
+  function deleteCanvas() {
+    if (!active || canvas.canvases.length === 1) return;
+    if (!window.confirm(`Delete canvas "${active.name}"? Its cards will be removed.`)) return;
+    const remaining = canvas.canvases.filter((entry) => entry.id !== active.id);
+    onUpdate({
+      canvases: remaining,
+      activeCanvasId: remaining[0].id,
+    });
+  }
+
   return (
     <section className="canvas-view" aria-label="Workspace canvas">
       <div role="status" aria-live="polite" style={visuallyHiddenStyle}>
@@ -114,6 +171,27 @@ export function CanvasView({
           <span className="settings__eyebrow">YOUR WORKSPACE</span>
           <h1>Canvas</h1>
           <p>Arrange notes and database views into a visual workspace. Drag cards to move them.</p>
+          <div className="canvas-view__canvases">
+            {canvas.canvases.map((entry) => (
+              <Button
+                key={entry.id}
+                variant={entry.id === canvas.activeCanvasId ? "primary" : "secondary"}
+                size="sm"
+                onClick={() => onUpdate({ ...canvas, activeCanvasId: entry.id })}
+              >
+                {entry.name}
+              </Button>
+            ))}
+            <Button variant="secondary" size="sm" onClick={createCanvas}>New canvas</Button>
+            {active && (
+              <>
+                <Button variant="secondary" size="sm" onClick={renameCanvas}>Rename</Button>
+                {canvas.canvases.length > 1 && (
+                  <Button variant="secondary" size="sm" onClick={deleteCanvas}>Delete</Button>
+                )}
+              </>
+            )}
+          </div>
         </div>
         <div className="canvas-view__add">
           <label>
@@ -229,7 +307,7 @@ export function CanvasView({
                   className="canvas-card__remove"
                   type="button"
                   aria-label={`Remove ${note?.title ?? database?.title} from canvas`}
-                  onClick={() => onUpdate(items.filter((entry) => entry.id !== item.id))}
+                  onClick={() => updateActiveItems(items.filter((entry) => entry.id !== item.id))}
                 >
                   ×
                 </button>
