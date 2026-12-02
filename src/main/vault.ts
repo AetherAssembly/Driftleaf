@@ -1392,17 +1392,17 @@ export async function createVault(
   const canary = encrypt(Buffer.from(CANARY_TEXT, "utf-8"), key);
   await writeFile(canaryPath(rootPath), packPayload(canary));
 
+  const workspaceCanvas = { id: randomUUID(), name: "Workspace", items: [] };
   const manifest: Manifest = {
     notes: [],
     folders: [],
     databases: [],
     extensions: [],
     canvasItems: [],
-    canvases: [{ id: randomUUID(), name: "Workspace", items: [] }],
-    activeCanvasId: "",
+    canvases: [workspaceCanvas],
+    activeCanvasId: workspaceCanvas.id,
     personalization: { displayName: "", greetingLines: [] },
   };
-  manifest.activeCanvasId = manifest.canvases[0].id;
   await writeManifest(rootPath, manifest, key);
 
   const vault: Vault = { rootPath, key, manifest };
