@@ -153,7 +153,9 @@ The branch is just a folder — a backup can also be made manually by copying `m
 Images and files added to a note are encrypted with the same key as your notes
 and stored under `.driftleaf/attachments/`. A note refers to one by ID
 (`attachment:<id>`), so the bytes are never inside the note itself. Each
-attachment can be at most 25 MB.
+attachment can be at most 512 MB. Files larger than 4 MB are stored as encrypted
+4 MB chunks under an attachment-specific `.chunks/` directory. Smaller and
+legacy attachments remain stored as a single `<attachment-id>.enc` file.
 
 Removing the image or link from a note does not delete the attachment, and
 neither does deleting the note. **Diagnostics & Branch Health → Remove unused
@@ -170,7 +172,8 @@ items.
 
 If an attachment's file is missing or damaged, the note still opens and shows
 a placeholder where the attachment was. Restore that
-`.driftleaf/attachments/<id>.enc` file from a backup to get it back.
+`.driftleaf/attachments/<id>.enc` file, or the matching
+`.driftleaf/attachments/<id>.chunks/` directory, from a backup to get it back.
 
 ## Getting Your Notes Out
 
@@ -181,6 +184,10 @@ attachment is under `attachments/` with the notes' links rewritten to point
 at it. Items in Trash are not exported. Standard ZIP tools can open the
 archive, and nothing inside needs Driftleaf to read it. **The export is not
 encrypted**, so keep it somewhere you trust.
+
+Use **Export open note to PDF…** in the command palette to open the system print
+dialog for a single note. Saving from that dialog produces an unencrypted PDF,
+so handle it the same way as the plaintext branch export.
 
 ## Imported Databases
 

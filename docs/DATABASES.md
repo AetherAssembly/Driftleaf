@@ -36,6 +36,21 @@ databases.
 If an item cannot be imported, Driftleaf reports it as skipped while continuing
 with other selected files or archive entries.
 
+Evernote exports (`.enex`) can also be imported from **Import**. Notes are added
+to the selected folder; their HTML content and checklist states are retained,
+and embedded resources are encrypted as branch attachments. Resources over the
+512 MiB attachment limit are skipped and reported. An ENEX file may be up to
+100 MiB.
+
+Google Keep Takeout ZIPs can be imported from **Import** as well. JSON files
+matching the Google Keep note format are imported as notes; other JSON imports
+continue to be treated as databases. Keep notes
+become Markdown notes in the selected folder; checklist state, labels, archived
+and pinned status are retained as readable note content. Available attachments
+are encrypted into the branch. Trashed notes are skipped and reported. Individual
+Keep JSON files can be imported, but importing the Takeout ZIP is required to
+include their attachments.
+
 ## Properties
 
 Choose **+ Add property** below the current view to add any number of columns.
@@ -104,6 +119,9 @@ Use **Export CSV** for a spreadsheet-friendly snapshot of current cell values.
 Formula columns export their calculated results, not the formula definitions;
 relations, multi-selects, people, and files are flattened to comma-separated
 text in CSV. CSV cannot preserve Driftleaf property types or saved views.
+To export an open note instead of a database, use **Export open note to PDF…**
+from the command palette. The system print dialog lets you save the rendered
+note as an unencrypted PDF.
 
 Use **Export JSON** for a lossless Driftleaf database backup. It includes
 property definitions, formula expressions, row values, and saved views. Import

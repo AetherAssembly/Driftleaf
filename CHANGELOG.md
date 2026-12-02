@@ -4,6 +4,29 @@ All notable changes to this project will be documented in this file.
 
 The format is based on Keep a Changelog and this project uses semantic versioning.
 
+## [0.8.5]
+
+### Added
+
+- Evernote `.enex` import, including note content, checklist states, and
+  encrypted embedded resources.
+- Google Keep Takeout import for individual JSON notes and Takeout ZIP archives,
+  preserving text, checklists, labels, archived/pinned status, and available
+  attachments.
+- PDF export for the open note through the command palette and the system print
+  dialog.
+- Multiple named canvases per branch, with canvas creation, renaming, switching,
+  deletion, and separate card layouts.
+
+### Changed
+
+- Attachments may now be up to 512 MB. Larger attachments are encrypted and
+  stored in 4 MB chunks while remaining compatible with existing attachments.
+- Attachment health checks, backups, cleanup, and plaintext export recognize
+  both legacy single-file attachments and chunked attachments.
+- The Canvas documentation and branch metadata format now describe named
+  canvases and preserve the existing workspace as the default migrated canvas.
+
 ## [0.8.4] - 2026-11-30
 
 ### Changed

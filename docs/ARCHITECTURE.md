@@ -102,6 +102,8 @@ from the Ctrl/Cmd+K palette. Links written as `[[Note title]]` render as clickab
 links in the editor and connect notes in the graph. A folder path can
 distinguish notes with duplicate titles, as in `[[Projects/Driftleaf]]`;
 unresolved or ambiguous links remain ordinary text.
+Markdown files import as notes; Evernote ENEX and Google Keep Takeout exports
+preserve note content and store embedded resources as encrypted attachments.
 See [Mermaid diagram examples](EXAMPLES.md#mermaid-diagram-examples) for
 flowchart, sequence, state, class, Gantt, pie, and mind-map samples.
 
@@ -115,7 +117,8 @@ table, board, and calendar views. Database contents and view settings are
 encrypted in the branch. CSV and JSON imports become Driftleaf databases; see
 [Databases](DATABASES.md) for supported formats and their limitations.
 
-Canvas is a spatial view of references to notes and database views. Its cards
+Canvas is a spatial view of references to notes and database views. A branch
+can contain multiple named canvases, with up to 500 cards per canvas. Its cards
 do not duplicate or replace the underlying content, and removing a card does
 not delete its target.
 
