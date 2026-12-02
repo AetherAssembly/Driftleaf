@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on Keep a Changelog and this project uses semantic versioning.
 
-## [0.8.5] - 2026-12-01
+## [0.8.5] - 2026-12-02
 
 ### Added
 

@@ -84,7 +84,7 @@ install -Dm644 %{_builddir}/LICENSE %{buildroot}%{_datadir}/licenses/%{name}/LIC
 %{_datadir}/icons/hicolor/256x256@2/apps/driftleaf.png
 
 %changelog
-* Tue Dec 01 2026 AetherAssembly <support@aetherassembly.org> - 0.8.5-1
+* Wed Dec 02 2026 AetherAssembly <support@aetherassembly.org> - 0.8.5-1
 - Add Evernote ENEX and Google Keep Takeout note imports.
 - Add encrypted chunked attachments up to 512 MB and PDF export for the open
   note.
