@@ -1603,6 +1603,20 @@ impl Branch {
                 }
             });
         }
+        if let Some(canvases) = self.manifest["canvases"].as_array_mut() {
+            for canvas in canvases {
+                if let Some(items) = canvas["items"].as_array_mut() {
+                    items.retain(|item| {
+                        let target = item["targetId"].as_str().unwrap_or("");
+                        if item["kind"] == "note" {
+                            !affected_note_ids.contains(target)
+                        } else {
+                            !affected_database_ids.contains(target)
+                        }
+                    });
+                }
+            }
+        }
         if let Err(err) = self.write_manifest() {
             self.manifest = previous_manifest;
             return Err(err);

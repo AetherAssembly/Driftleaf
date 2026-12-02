@@ -158,8 +158,8 @@ try {
     p_title2: "P1",
     p_rel: [tasksRowId],
   });
-  assert.equal(built.canvas.length, 1);
-  assert.equal(built.canvas[0].targetId, tasksId);
+  assert.equal(built.canvas.canvases.length, 1);
+  assert.equal(built.canvas.canvases[0].items[0].targetId, tasksId);
   assert.equal(built.extensions.length, 1);
   assert.deepEqual(built.extensions[0].databaseIds, [tasksId]);
 

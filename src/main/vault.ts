@@ -1398,8 +1398,11 @@ export async function createVault(
     databases: [],
     extensions: [],
     canvasItems: [],
+    canvases: [{ id: randomUUID(), name: "Workspace", items: [] }],
+    activeCanvasId: "",
     personalization: { displayName: "", greetingLines: [] },
   };
+  manifest.activeCanvasId = manifest.canvases[0].id;
   await writeManifest(rootPath, manifest, key);
 
   const vault: Vault = { rootPath, key, manifest };

@@ -2,7 +2,7 @@
 //! sample extensions. The welcome note, starter templates, and sample extensions are data
 //! files generated from the TypeScript source; create-interop.mjs fails if the two drift.
 use crate::mutation::Branch;
-use crate::{derive_key, encrypt, random_hex, Key, DRIFTLEAF_DIR};
+use crate::{derive_key, encrypt, random_hex, random_uuid_v4, Key, DRIFTLEAF_DIR};
 use serde_json::{json, Value};
 use std::{fs, io::ErrorKind, path::Path};
 
@@ -69,12 +69,14 @@ pub fn create_branch(root: &Path, passphrase: &str, template_id: &str) -> Result
     .map_err(|e| e.to_string())?;
     fs::write(private.join("canary.enc"), encrypt(CANARY_TEXT, &key)?).map_err(|e| e.to_string())?;
 
+    let canvas_id = random_uuid_v4();
     let mut branch = Branch {
         root: root.canonicalize().map_err(|e| e.to_string())?,
         key,
         manifest: json!({
             "notes": [], "folders": [], "databases": [], "extensions": [],
-            "canvasItems": [], "canvases": [], "activeCanvasId": "", "trash": [], "attachments": [],
+            "canvasItems": [], "canvases": [{ "id": canvas_id.clone(), "name": "Workspace", "items": [] }],
+            "activeCanvasId": canvas_id.clone(), "trash": [], "attachments": [],
             "personalization": { "displayName": "", "greetingLines": [] },
         }),
     };
