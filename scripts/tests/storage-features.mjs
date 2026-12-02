@@ -1,10 +1,10 @@
-// Storage-level tests for Trash, passphrase change, attachments, and plaintext export.
+// Storage-level tests for imports, Trash, passphrase change, attachments, and plaintext export.
 // These run the production TypeScript in src/main directly (no service, no shell), the same
 // way data-loss-integration.mjs does. Service-level coverage of the same features lives in
 // regressions.mjs.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { access, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -34,6 +34,134 @@ const noteFile = (root, id) => path.join(root, ".driftleaf", "notes", `${id}.enc
 const databaseFile = (root, id) => path.join(root, ".driftleaf", `${id}.db.enc`);
 const attachmentFile = (root, id) => path.join(root, ".driftleaf", "attachments", `${id}.enc`);
 const titleProperty = () => ({ id: randomUUID(), name: "Title", type: "title" });
+
+test("ENEX imports multiple notes and encrypts linked resources as attachments", async () => {
+  await withBranch(async (branch, root) => {
+    const resource = Buffer.from("Evernote image fixture");
+    const hash = createHash("md5").update(resource).digest("hex");
+    const enexPath = path.join(root, "export.enex");
+    const malformedPath = path.join(root, "broken.enex");
+    await writeFile(
+      enexPath,
+      `<?xml version="1.0"?>
+<!DOCTYPE en-export SYSTEM "http://xml.evernote.com/pub/evernote-export4.dtd">
+<en-export>
+  <note>
+    <title>Ideas &amp; plans</title>
+    <content><![CDATA[<?xml version="1.0"?><!DOCTYPE en-note SYSTEM "http://xml.evernote.com/pub/enml2.dtd"><en-note>Welcome<br/><en-todo checked="true"/><en-media type="image/png" hash="${hash}"/></en-note>]]></content>
+    <resource><data encoding="base64">${resource.toString("base64")}</data><mime>image/png</mime><resource-attributes><file-name>diagram.png</file-name></resource-attributes></resource>
+  </note>
+  <note><title>Empty note</title><content><![CDATA[<en-note>Plain text</en-note>]]></content></note>
+</en-export>`,
+    );
+    await writeFile(malformedPath, "<en-export><note></en-export>");
+
+    const result = await vault.importFiles(branch, [enexPath, malformedPath], "Evernote");
+    assert.equal(result.imported.length, 2);
+    assert.equal(result.imported[0].title, "Ideas & plans");
+    assert.equal(result.imported[1].title, "Empty note");
+    assert.equal(result.importedDatabases.length, 0);
+    assert.equal(result.skipped.length, 1);
+    assert.match(result.skipped[0], /broken\.enex.*invalid ENEX XML/);
+
+    const noteContent = await vault.readNote(branch, result.imported[0].id);
+    assert.match(noteContent, /Welcome<br\/>\[x\]/);
+    const [attachmentId] = noteContent.match(/attachment:([0-9a-f-]{36})/)?.slice(1) ?? [];
+    assert.ok(attachmentId);
+    assert.deepEqual((await vault.readAttachment(branch, attachmentId)).data, resource);
+    assert.equal(vault.listAttachments(branch).length, 1);
+    assert.equal(vault.listAttachments(branch)[0].name, "diagram.png");
+    assert.equal(await vault.readNote(branch, result.imported[1].id), "Plain text");
+    assert.ok(vault.listFolders(branch).includes("Evernote"));
+    assert.equal((await vault.inspectVault(branch)).checks.every((check) => check.status === "ok"), true);
+  });
+});
+
+test("Google Keep Takeout imports notes, checklists, labels, and ZIP attachments", async () => {
+  await withBranch(async (branch, root) => {
+    const zip = new AdmZip();
+    const image = Buffer.from("Google Keep image fixture");
+    const keepDirectory = "Takeout/Keep/notes";
+    zip.addFile(
+      `${keepDirectory}/Shopping.json`,
+      Buffer.from(
+        JSON.stringify({
+          title: "Shopping",
+          textContent: "Weekly groceries",
+          listContent: [
+            { text: "Apples", isChecked: false },
+            { text: "Bread", isChecked: true },
+          ],
+          labels: [{ name: "Home" }],
+          isPinned: true,
+          isArchived: false,
+          isTrashed: false,
+          attachments: [{ filePath: "receipt.png", mimetype: "image/png" }],
+        }),
+      ),
+    );
+    zip.addFile(`${keepDirectory}/receipt.png`, image);
+    zip.addFile(
+      `${keepDirectory}/Archived.json`,
+      Buffer.from(
+        JSON.stringify({
+          title: "Archived",
+          textContent: "Old note",
+          isArchived: true,
+          isTrashed: false,
+        }),
+      ),
+    );
+    zip.addFile(
+      `${keepDirectory}/Unsafe.json`,
+      Buffer.from(
+        JSON.stringify({
+          title: "Unsafe",
+          textContent: "Keep attachment path must stay in the archive",
+          attachments: [{ filePath: "../outside.bin", mimetype: "application/octet-stream" }],
+        }),
+      ),
+    );
+    zip.addFile(
+      `${keepDirectory}/Trashed.json`,
+      Buffer.from(JSON.stringify({ title: "Trashed", textContent: "Deleted", isTrashed: true })),
+    );
+    const zipPath = path.join(root, "Keep Takeout.zip");
+    await writeFile(zipPath, zip.toBuffer());
+    const directJsonPath = path.join(root, "Quick note.json");
+    await writeFile(
+      directJsonPath,
+      JSON.stringify({ title: "Quick note", textContent: "Saved separately" }),
+    );
+
+    const result = await vault.importFiles(branch, [zipPath, directJsonPath], "Google Keep");
+    assert.equal(result.imported.length, 4);
+    assert.equal(result.importedDatabases.length, 0);
+    assert.equal(result.skipped.length, 2);
+    assert.ok(result.skipped.some((item) => /Trashed\.json.*trashed Google Keep notes/.test(item)));
+    assert.ok(result.skipped.some((item) => /Unsafe\.json.*unsafe attachment path/.test(item)));
+
+    const shopping = result.imported.find((note) => note.title === "Shopping");
+    const archived = result.imported.find((note) => note.title === "Archived");
+    const quickNote = result.imported.find((note) => note.title === "Quick note");
+    const unsafe = result.imported.find((note) => note.title === "Unsafe");
+    assert.ok(shopping && archived && quickNote && unsafe);
+    const shoppingContent = await vault.readNote(branch, shopping.id);
+    assert.match(shoppingContent, /Weekly groceries/);
+    assert.match(shoppingContent, /- \[ \] Apples/);
+    assert.match(shoppingContent, /- \[x\] Bread/);
+    assert.match(shoppingContent, /Labels: Home/);
+    assert.match(shoppingContent, /Google Keep status: Pinned/);
+    const attachmentId = shoppingContent.match(/attachment:([0-9a-f-]{36})/)?.[1];
+    assert.ok(attachmentId);
+    assert.deepEqual((await vault.readAttachment(branch, attachmentId)).data, image);
+
+    const archivedContent = await vault.readNote(branch, archived.id);
+    assert.match(archivedContent, /Google Keep status: Archived/);
+    assert.match(await vault.readNote(branch, unsafe.id), /Attachment unavailable/);
+    assert.equal(await vault.readNote(branch, quickNote.id), "Saved separately");
+  });
+});
 
 test("deleting a note moves it to Trash without touching its file, and restore brings it back", async () => {
   await withBranch(async (branch, root) => {
@@ -364,8 +492,13 @@ test("attachments are encrypted on disk, round-trip exactly, and are bounded", a
     await assert.rejects(vault.addAttachment(branch, "empty", "text/plain", Buffer.alloc(0)), /empty/);
     await assert.rejects(
       vault.addAttachment(branch, "big", "text/plain", Buffer.alloc(vault.ATTACHMENT_MAX_BYTES + 1)),
-      /at most 25 MB/,
+      /at most 512 MB/,
     );
+    const chunkedBytes = Buffer.alloc(vault.ATTACHMENT_CHUNK_BYTES + 123, 42);
+    const chunked = await vault.addAttachment(branch, "chunked.bin", "application/octet-stream", chunkedBytes);
+    assert.equal(chunked.chunkCount, 2);
+    assert.equal(chunked.chunkSize, vault.ATTACHMENT_CHUNK_BYTES);
+    assert.deepEqual((await vault.readAttachment(branch, chunked.id)).data, chunkedBytes);
     await assert.rejects(vault.readAttachment(branch, randomUUID()), /Attachment not found/);
     await assert.rejects(vault.readAttachment(branch, "../../etc/passwd"), /Attachment not found/);
 

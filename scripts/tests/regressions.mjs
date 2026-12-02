@@ -553,7 +553,7 @@ test("service: attachments cross the bridge as base64 and can be saved as a decr
       await assert.rejects(service.attachments.add("x", "image/png", 42), /Invalid attachment data/);
       await assert.rejects(
         service.attachments.add("x", "image/png", "A".repeat(36 * 1024 * 1024)),
-        /at most 25 MB/,
+        /at most 512 MB/,
       );
 
       assert.equal(await service.attachments.saveCopy(meta.id), true);
