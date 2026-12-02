@@ -551,10 +551,19 @@ test("service: attachments cross the bridge as base64 and can be saved as a decr
       assert.deepEqual((await service.attachments.list()).map((item) => item.id), [meta.id]);
 
       await assert.rejects(service.attachments.add("x", "image/png", 42), /Invalid attachment data/);
-      await assert.rejects(
-        service.attachments.add("x", "image/png", "A".repeat(36 * 1024 * 1024)),
-        /at most 512 MB/,
+      const chunkedBytes = Buffer.alloc(vault.ATTACHMENT_CHUNK_BYTES + 123, 42);
+      const chunkedMeta = await service.attachments.add(
+        "chunked.bin",
+        "application/octet-stream",
+        chunkedBytes.toString("base64"),
       );
+      assert.equal(chunkedMeta.size, chunkedBytes.length);
+      assert.equal(chunkedMeta.chunkCount, 2);
+      assert.deepEqual(
+        Buffer.from((await service.attachments.read(chunkedMeta.id)).dataBase64, "base64"),
+        chunkedBytes,
+      );
+      await service.attachments.remove(chunkedMeta.id);
 
       assert.equal(await service.attachments.saveCopy(meta.id), true);
       assert.deepEqual(await readFile(saveTarget), bytes);

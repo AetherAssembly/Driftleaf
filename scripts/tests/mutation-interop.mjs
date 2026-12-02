@@ -261,11 +261,19 @@ try {
       [titleProperty()],
       [],
     );
-    await vault.updateCanvas(afterRustRestore, [
-      { id: randomUUID(), kind: "note", targetId: fixture.id, x: 1, y: 2 },
-      { id: randomUUID(), kind: "database", targetId: twinDatabase.id, x: 3, y: 4 },
-      { id: randomUUID(), kind: "note", targetId: second.id, x: 5, y: 6 },
-    ]);
+    const canvasId = randomUUID();
+    await vault.updateCanvas(afterRustRestore, {
+      canvases: [{
+        id: canvasId,
+        name: "Workspace",
+        items: [
+          { id: randomUUID(), kind: "note", targetId: fixture.id, x: 1, y: 2 },
+          { id: randomUUID(), kind: "database", targetId: twinDatabase.id, x: 3, y: 4 },
+          { id: randomUUID(), kind: "note", targetId: second.id, x: 5, y: 6 },
+        ],
+      }],
+      activeCanvasId: canvasId,
+    });
     const nodeTwin = await twinOf(root);
     const rustTwin = await twinOf(root);
     const { vault: nodeSide } = await vault.unlockVault(nodeTwin, passphrase);

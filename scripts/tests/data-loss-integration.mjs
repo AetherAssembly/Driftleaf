@@ -303,17 +303,21 @@ await test('Canvas items persist and are pruned when targets are deleted', async
     { id: randomUUID(), kind: 'note', targetId: note.id, x: 120, y: 80 },
     { id: randomUUID(), kind: 'database', targetId: database.id, x: 460, y: 90 },
   ];
-  await vaultModule.updateCanvas(vault, items);
+  const canvasId = randomUUID();
+  await vaultModule.updateCanvas(vault, {
+    canvases: [{ id: canvasId, name: 'Workspace', items }],
+    activeCanvasId: canvasId,
+  });
   const freshVault = await vaultModule.unlockVault(testVaultPath, 'test-passphrase').then(r => r.vault);
   const persisted = vaultModule.readCanvas(freshVault);
   await vaultModule.deleteNote(freshVault, note.id);
   await vaultModule.deleteDatabase(freshVault, database.id);
   const empty = vaultModule.readCanvas(freshVault);
   return (
-    persisted.length === 2 &&
-    persisted[0].x === 120 &&
-    persisted[1].targetId === database.id &&
-    empty.length === 0
+    persisted.canvases[0].items.length === 2 &&
+    persisted.canvases[0].items[0].x === 120 &&
+    persisted.canvases[0].items[1].targetId === database.id &&
+    empty.canvases[0].items.length === 0
   );
 });
 

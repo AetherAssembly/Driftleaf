@@ -173,7 +173,7 @@ try {
   const projectsFromNode = await vault.readDatabase(v1, projectsId);
   assert.deepEqual(projectsFromNode.rows[0].values.p_rel, [tasksRowId]);
   assert.deepEqual(vault.listExtensions(v1)[0].databaseIds, [tasksId]);
-  assert.equal(vault.readCanvas(v1)[0].targetId, tasksId);
+  assert.equal(vault.readCanvas(v1).canvases[0].items[0].targetId, tasksId);
   assert.ok(vault.listFolders(v1).includes("Folder A"));
 
   // Node deletes the Tasks row Projects relates to — its own clearRelationToRow cascade
@@ -347,11 +347,19 @@ try {
     );
     const bystander = await vault.createNote(v5, "Work/Old", "Bystander note");
     await vault.writeNote(v5, bystander.id, "goes to Trash with its folder");
-    await vault.updateCanvas(v5, [
-      { id: randomUUID(), kind: "database", targetId: people.id, x: 1, y: 1 },
-      { id: randomUUID(), kind: "database", targetId: archive.id, x: 2, y: 2 },
-      { id: randomUUID(), kind: "note", targetId: bystander.id, x: 3, y: 3 },
-    ]);
+    const canvasId = randomUUID();
+    await vault.updateCanvas(v5, {
+      canvases: [{
+        id: canvasId,
+        name: "Workspace",
+        items: [
+          { id: randomUUID(), kind: "database", targetId: people.id, x: 1, y: 1 },
+          { id: randomUUID(), kind: "database", targetId: archive.id, x: 2, y: 2 },
+          { id: randomUUID(), kind: "note", targetId: bystander.id, x: 3, y: 3 },
+        ],
+      }],
+      activeCanvasId: canvasId,
+    });
 
     const nodeTwin = await twinOf(root);
     const rustTwin = await twinOf(root);
