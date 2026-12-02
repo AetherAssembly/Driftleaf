@@ -3,7 +3,7 @@
 %global debug_package %{nil}
 
 Name:           driftleaf
-Version:        0.8.4
+Version:        0.8.5
 Release:        1%{?dist}
 Summary:        A local-first encrypted notes, graph, and database app
 License:        AGPL-3.0-or-later
@@ -31,7 +31,10 @@ Mermaid diagrams, and inline note embeds. Focus mode supports distraction-free
 writing with optional typewriter scrolling configured in Settings. CSV and JSON
 import/export help move data between tools. Note history can be restored from
 the editor; its retention and Trash retention are configurable in Settings.
-Database headers support index recovery. Driftleaf works offline; update and
+Database headers support index recovery. Evernote, Google Keep, and Markdown
+imports bring external notes into encrypted branches; attachments support
+chunked encrypted storage up to 512 MB. One open note can be rendered to PDF,
+and canvases can be named and maintained as separate layouts. Driftleaf works offline; update and
 community catalogs use optional public GitHub release requests.
 
 %prep
@@ -81,6 +84,14 @@ install -Dm644 %{_builddir}/LICENSE %{buildroot}%{_datadir}/licenses/%{name}/LIC
 %{_datadir}/icons/hicolor/256x256@2/apps/driftleaf.png
 
 %changelog
+* Tue Dec 01 2026 AetherAssembly <support@aetherassembly.org> - 0.8.5-1
+- Add Evernote ENEX and Google Keep Takeout note imports.
+- Add encrypted chunked attachments up to 512 MB and PDF export for the open
+  note.
+- Add multiple named canvases per branch, with separate card layouts.
+- Update backup, health-check, plaintext export, and compatibility handling for
+  legacy and chunked attachments.
+
 * Mon Nov 30 2026 AetherAssembly <support@aetherassembly.org> - 0.8.3-1
 - Add encrypted note version history with restore and configurable history
   retention, plus a Settings control for Trash retention.
