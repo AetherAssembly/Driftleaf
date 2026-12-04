@@ -1,12 +1,17 @@
 use serde_json::{json, Value};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Mutex as AsyncMutex;
 
 // A one-way, read-only check of Driftleaf's own site RSS feed — fetched once per launch,
 // parsed for only its single most recent <item>, and never written back to or polled.
 const FEED_URL: &str = "https://driftleaf.aetherassembly.org/rss_driftleaf.xml";
+
+// The feed is one small RSS file. Bound the wait and the size so a stalled or hostile
+// response cannot hold the check open or fill memory.
+const FEED_TIMEOUT: Duration = Duration::from_secs(15);
+const FEED_MAX_BYTES: usize = 512 * 1024;
 
 struct AnnouncementItem {
     guid: String,
@@ -17,18 +22,29 @@ struct AnnouncementItem {
 }
 
 async fn fetch_latest_item() -> Result<Option<AnnouncementItem>, String> {
-    let xml = reqwest::Client::new()
+    let mut response = reqwest::Client::builder()
+        .timeout(FEED_TIMEOUT)
+        .build()
+        .map_err(|e| e.to_string())?
         .get(FEED_URL)
         .header("User-Agent", "Driftleaf")
         .send()
         .await
         .map_err(|e| e.to_string())?
         .error_for_status()
-        .map_err(|e| e.to_string())?
-        .text()
-        .await
         .map_err(|e| e.to_string())?;
-    Ok(parse_latest_item(&xml))
+    if response.content_length().is_some_and(|length| length > FEED_MAX_BYTES as u64) {
+        return Err("The announcement feed is too large".to_string());
+    }
+    // Read in pieces and stop at the limit, since the length header may be absent or wrong.
+    let mut body = Vec::new();
+    while let Some(piece) = response.chunk().await.map_err(|e| e.to_string())? {
+        if body.len() + piece.len() > FEED_MAX_BYTES {
+            return Err("The announcement feed is too large".to_string());
+        }
+        body.extend_from_slice(&piece);
+    }
+    Ok(parse_latest_item(&String::from_utf8_lossy(&body)))
 }
 
 // Only the first <item> in the feed is ever read — everything after it is ignored, by design.

@@ -42,15 +42,19 @@ export async function deriveVaultKey(passphrase: string, salt: Buffer): Promise<
   return scryptAsync(passphrase, salt, KEY_LENGTH);
 }
 
-export function encrypt(plaintext: Buffer, key: Buffer): EncryptedPayload {
+// `aad` is additional authenticated data: not stored, but the reader must supply the same
+// bytes or decryption fails. Omitted, it is empty, which is how every other file is written.
+export function encrypt(plaintext: Buffer, key: Buffer, aad?: Buffer): EncryptedPayload {
   const iv = randomBytes(IV_LENGTH);
   const cipher = createCipheriv("aes-256-gcm", key, iv);
+  if (aad && aad.length > 0) cipher.setAAD(aad);
   const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
   return { iv, authTag: cipher.getAuthTag(), ciphertext };
 }
 
-export function decrypt(payload: EncryptedPayload, key: Buffer): Buffer {
+export function decrypt(payload: EncryptedPayload, key: Buffer, aad?: Buffer): Buffer {
   const decipher = createDecipheriv("aes-256-gcm", key, payload.iv);
+  if (aad && aad.length > 0) decipher.setAAD(aad);
   decipher.setAuthTag(payload.authTag);
   return Buffer.concat([decipher.update(payload.ciphertext), decipher.final()]);
 }

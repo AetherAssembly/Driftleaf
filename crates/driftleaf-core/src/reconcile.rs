@@ -95,6 +95,7 @@ impl Branch {
     /// reconcileVault(). Returns `{ renamedLegacy, removedDangling, recoveredOrphans }`.
     pub fn reconcile(&mut self) -> Result<Value, String> {
         let root = self.root.clone();
+        let manifest_before = self.manifest.clone();
         let mut on_disk: Vec<DiskFile> = Vec::new();
         scan_enc_files(&root, &root, &mut on_disk);
         let private_notes = root.join(DRIFTLEAF_DIR).join("notes");
@@ -249,7 +250,19 @@ impl Branch {
                 }
             }
         }
-        self.write_manifest()?;
+        // Write only what the pass changed (as unlockVault() does), and never let a manifest
+        // that cannot be written stop an encrypted branch from opening: on a read-only copy
+        // or a full disk the repairs stay in memory and are worked out again next time, so
+        // the notes remain readable and exportable. A branch that has no encrypted manifest
+        // yet (the legacy plaintext one) must get one, because the caller deletes the old.
+        let encrypted_manifest_exists = root.join(DRIFTLEAF_DIR).join("manifest.enc").exists();
+        if self.manifest != manifest_before || !encrypted_manifest_exists {
+            if let Err(error) = self.write_manifest() {
+                if !encrypted_manifest_exists {
+                    return Err(error);
+                }
+            }
+        }
         Ok(json!({
             "renamedLegacy": renamed_legacy,
             "removedDangling": removed_dangling,
@@ -271,6 +284,7 @@ pub fn unlock_branch(
     let _ = fs::remove_file(branch.root.join(DRIFTLEAF_DIR).join("manifest.json"));
     // Best effort: a failed sweep must never stop a branch from opening.
     let _ = branch.purge_expired_trash_with_retention_days(now_ms(), retention_days);
+    branch.remove_stale_attachment_temp_files(now_ms());
     Ok((branch, report))
 }
 
@@ -278,4 +292,70 @@ pub fn unlock_branch(
 pub fn branch_has_passphrase(root: &Path) -> Result<bool, String> {
     let config = crate::vault_config::read_vault_config(root, crate::vault_config::Subject::Branch)?;
     Ok(!matches!(config, crate::vault_config::VaultConfig::NoneV1 { .. }))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{random_hex, test_support::legacy_key_branch, DRIFTLEAF_DIR};
+    use std::fs;
+
+    #[test]
+    fn a_clean_branch_is_not_rewritten_on_every_unlock() {
+        let root = std::env::temp_dir().join(format!("driftleaf-reconcile-{}", random_hex(8)));
+        let mut branch = legacy_key_branch(&root);
+        branch.create_note("", "Kept").unwrap();
+        drop(branch);
+
+        let manifest = root.join(DRIFTLEAF_DIR).join("manifest.enc");
+        let before = fs::read(&manifest).unwrap();
+        let (_, report) = super::unlock_branch(&root, "", 30).unwrap();
+        assert_eq!(report["removedDangling"].as_array().unwrap().len(), 0);
+        // Encryption uses a fresh nonce each time, so identical bytes mean no rewrite.
+        assert_eq!(fs::read(&manifest).unwrap(), before);
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn repairs_are_written_when_the_pass_changes_something() {
+        let root = std::env::temp_dir().join(format!("driftleaf-reconcile-{}", random_hex(8)));
+        let mut branch = legacy_key_branch(&root);
+        let meta = branch.create_note("", "Lost file").unwrap();
+        let note_file = branch.note_path(meta["id"].as_str().unwrap()).unwrap();
+        drop(branch);
+        fs::remove_file(note_file).unwrap();
+
+        let (branch, report) = super::unlock_branch(&root, "", 30).unwrap();
+        assert_eq!(report["removedDangling"].as_array().unwrap().len(), 1);
+        assert!(branch.manifest["notes"].as_array().unwrap().is_empty());
+        drop(branch);
+        // The dangling entry stays gone on the next unlock: the repair was persisted.
+        let (_, again) = super::unlock_branch(&root, "", 30).unwrap();
+        assert_eq!(again["removedDangling"].as_array().unwrap().len(), 0);
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_manifest_that_cannot_be_written_does_not_stop_the_branch_opening() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("driftleaf-reconcile-{}", random_hex(8)));
+        let mut branch = legacy_key_branch(&root);
+        let meta = branch.create_note("", "Lost file").unwrap();
+        let note_file = branch.note_path(meta["id"].as_str().unwrap()).unwrap();
+        drop(branch);
+        fs::remove_file(note_file).unwrap();
+
+        // A read-only metadata folder, as on a read-only copy of a branch. Root ignores the
+        // permission bits, so check that the folder really is unwritable before relying on it.
+        let private = root.join(DRIFTLEAF_DIR);
+        fs::set_permissions(&private, fs::Permissions::from_mode(0o500)).unwrap();
+        let writable = fs::write(private.join("probe"), b"x").is_ok();
+        if !writable {
+            let (branch, report) = super::unlock_branch(&root, "", 30).unwrap();
+            assert_eq!(report["removedDangling"].as_array().unwrap().len(), 1);
+            assert!(branch.manifest["notes"].as_array().unwrap().is_empty());
+        }
+        fs::set_permissions(&private, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::remove_dir_all(&root).ok();
+    }
 }

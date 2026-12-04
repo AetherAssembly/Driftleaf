@@ -5,13 +5,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { access, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import AdmZip from "adm-zip";
 import * as vault from "../../src/main/vault.ts";
 import { exportBranchPlaintext } from "../../src/main/branch-export.ts";
-import { decrypt, unpackPayload } from "../../src/main/crypto.ts";
+import { decrypt, encrypt, packPayload, unpackPayload } from "../../src/main/crypto.ts";
 
 const PASSPHRASE = "correct horse 🌿 battery";
 
@@ -74,6 +74,30 @@ test("ENEX imports multiple notes and encrypts linked resources as attachments",
     assert.equal(await vault.readNote(branch, result.imported[1].id), "Plain text");
     assert.ok(vault.listFolders(branch).includes("Evernote"));
     assert.equal((await vault.inspectVault(branch)).checks.every((check) => check.status === "ok"), true);
+  });
+});
+
+test("notes naming one archive entry share a single stored attachment, and templates store none", async () => {
+  await withBranch(async (branch, root) => {
+    const zip = new AdmZip();
+    const note = (text) =>
+      JSON.stringify({ textContent: text, attachments: [{ filePath: "shared.bin", mimetype: "application/octet-stream" }] });
+    zip.addFile("Takeout/Keep/one.json", Buffer.from(note("one")));
+    zip.addFile("Takeout/Keep/two.json", Buffer.from(note("two")));
+    zip.addFile("Takeout/Keep/shared.bin", Buffer.alloc(64, 7));
+    const zipPath = path.join(root, "keep.zip");
+    zip.writeZip(zipPath);
+
+    const result = await vault.importFiles(branch, [zipPath], "");
+    assert.equal(result.imported.length, 2);
+    assert.deepEqual(result.skipped, []);
+    assert.equal(vault.listAttachments(branch).length, 1, "one entry, one stored attachment");
+
+    const before = vault.listAttachments(branch).length;
+    const template = await vault.importTemplateArchive(branch, zip.toBuffer(), "Starter");
+    assert.equal(template.imported.length, 2);
+    assert.equal(vault.listAttachments(branch).length, before);
+    assert.ok(template.skipped.some((item) => /not imported from template archives/.test(item)));
   });
 });
 
@@ -258,8 +282,8 @@ test("note history retains only the configured encrypted versions and can restor
   await withBranch(async (branch, root) => {
     const note = await vault.createNote(branch, "", "History");
     await vault.writeNote(branch, note.id, "first", 2);
-    await vault.writeNote(branch, note.id, "second", 2);
-    await vault.writeNote(branch, note.id, "third", 2);
+    await vault.writeNote(branch, note.id, "second", 2, 0);
+    await vault.writeNote(branch, note.id, "third", 2, 0);
 
     const versions = await vault.listNoteVersions(branch, note.id);
     assert.equal(versions.length, 2);
@@ -282,6 +306,19 @@ test("note history retains only the configured encrypted versions and can restor
 
     await vault.writeNote(branch, note.id, "no history", 0);
     assert.deepEqual(await vault.listNoteVersions(branch, note.id), []);
+  });
+});
+
+test("rapid saves share one version, and a restore always keeps the text it replaces", async () => {
+  await withBranch(async (branch) => {
+    const note = await vault.createNote(branch, "", "History");
+    // Autosave: many saves within the gap leave one saved version, the first.
+    for (const text of ["a", "ab", "abc", "abcd", "abcde"]) await vault.writeNote(branch, note.id, text, 10);
+    const versions = await vault.listNoteVersions(branch, note.id);
+    assert.equal(versions.length, 1);
+    // Restoring inside the gap still saves "abcde" first, so the restore can be undone.
+    assert.equal(await vault.restoreNoteVersion(branch, note.id, versions[0].id, 10), "a");
+    assert.equal((await vault.listNoteVersions(branch, note.id)).length, 2);
   });
 });
 
@@ -517,6 +554,83 @@ test("attachments are encrypted on disk, round-trip exactly, and are bounded", a
   });
 });
 
+test("chunked attachments bind each chunk to its position and still read the old format", async () => {
+  await withBranch(async (branch, root) => {
+    const size = vault.ATTACHMENT_CHUNK_BYTES;
+    const bytes = Buffer.concat([Buffer.alloc(size, 1), Buffer.alloc(size, 2), Buffer.alloc(10, 3)]);
+    const meta = await vault.addAttachment(branch, "three.bin", "application/octet-stream", bytes);
+    assert.equal(meta.chunkFormat, vault.ATTACHMENT_CHUNK_FORMAT_BOUND);
+    const chunkFile = (id, index) =>
+      path.join(root, ".driftleaf", "attachments", `${id}.chunks`, `${index}.enc`);
+    const [first, second] = [await readFile(chunkFile(meta.id, 0)), await readFile(chunkFile(meta.id, 1))];
+
+    // Two full-size chunks swapped: same sizes, valid ciphertexts, wrong places.
+    await writeFile(chunkFile(meta.id, 0), second);
+    await writeFile(chunkFile(meta.id, 1), first);
+    await assert.rejects(vault.readAttachment(branch, meta.id), /corrupted/);
+    let report = await vault.inspectVault(branch);
+    assert.equal(report.checks.find((c) => c.name === "Encrypted attachments").status, "error");
+    await writeFile(chunkFile(meta.id, 0), first);
+    await writeFile(chunkFile(meta.id, 1), second);
+    assert.deepEqual((await vault.readAttachment(branch, meta.id)).data, bytes);
+
+    // A chunk file that the manifest does not account for is reported.
+    await writeFile(chunkFile(meta.id, 3), first);
+    report = await vault.inspectVault(branch);
+    assert.equal(report.checks.find((c) => c.name === "Encrypted attachments").status, "error");
+    await rm(chunkFile(meta.id, 3));
+
+    // Attachments written before chunkFormat existed (empty associated data) still read.
+    for (let index = 0; index < 3; index++) {
+      const chunk = bytes.subarray(index * size, Math.min((index + 1) * size, bytes.length));
+      await writeFile(chunkFile(meta.id, index), packPayload(encrypt(chunk, branch.key)));
+    }
+    delete meta.chunkFormat;
+    assert.deepEqual((await vault.readAttachment(branch, meta.id)).data, bytes);
+    meta.chunkFormat = 3;
+    await assert.rejects(vault.readAttachment(branch, meta.id), /newer version/);
+  });
+});
+
+test("orphaned attachment data is counted and removed only when old, unindexed, and not a stranger's file", async () => {
+  await withBranch(async (branch, root) => {
+    const kept = await vault.addAttachment(branch, "kept.png", "image/png", Buffer.from("kept"));
+    const directory = path.dirname(attachmentFile(root, kept.id));
+    const longAgo = new Date(Date.now() - 2 * vault.ATTACHMENT_UNUSED_GRACE_MS);
+    const age = (target) => utimes(target, longAgo, longAgo);
+
+    const oldFile = path.join(directory, `${randomUUID()}.enc`);
+    await writeFile(oldFile, Buffer.alloc(100));
+    await age(oldFile);
+    const oldChunks = path.join(directory, `${randomUUID()}.chunks`);
+    await mkdir(oldChunks);
+    await writeFile(path.join(oldChunks, "0.enc"), Buffer.alloc(300));
+    await writeFile(path.join(oldChunks, "1.enc"), Buffer.alloc(50));
+    await age(path.join(oldChunks, "0.enc"));
+    await age(path.join(oldChunks, "1.enc"));
+    await age(oldChunks);
+    const recent = path.join(directory, `${randomUUID()}.enc`);
+    await writeFile(recent, Buffer.alloc(5));
+    const stranger = path.join(directory, "notes.txt");
+    await writeFile(stranger, "hello");
+    await age(stranger);
+
+    const found = await vault.findOrphanAttachmentData(branch);
+    assert.equal(found.length, 2);
+    assert.equal(
+      found.reduce((total, item) => total + item.bytes, 0),
+      450,
+    );
+    assert.deepEqual(await vault.removeOrphanAttachmentData(branch), { removed: 2, bytes: 450 });
+    assert.equal(await exists(oldFile), false);
+    assert.equal(await exists(oldChunks), false);
+    for (const survivor of [recent, stranger, attachmentFile(root, kept.id)]) {
+      assert.ok(await exists(survivor), survivor);
+    }
+    assert.deepEqual(await vault.findOrphanAttachmentData(branch), []);
+  });
+});
+
 test("unused-attachment cleanup spares referenced, trashed-note, and recent attachments", async () => {
   await withBranch(async (branch, root) => {
     const add = (name) => vault.addAttachment(branch, name, "image/png", Buffer.from(name));
@@ -551,6 +665,21 @@ test("unused-attachment cleanup spares referenced, trashed-note, and recent atta
     await writeFile(noteFile(root, live.id), cipher);
     await assert.rejects(vault.removeUnusedAttachments(branch), /cannot be worked out safely/);
     assert.ok(await exists(attachmentFile(root, recent.id)));
+  });
+});
+
+test("unused-attachment cleanup keeps attachments that only a saved version refers to", async () => {
+  await withBranch(async (branch) => {
+    const picture = await vault.addAttachment(branch, "p.png", "image/png", Buffer.from("bytes"));
+    picture.createdAt = Date.now() - vault.ATTACHMENT_UNUSED_GRACE_MS - 1000;
+    const note = await vault.createNote(branch, "", "Note");
+    await vault.writeNote(branch, note.id, `![](attachment:${picture.id})`);
+    // The image is edited out; the first save stays in the note's history.
+    await vault.writeNote(branch, note.id, "no image any more");
+    assert.deepEqual(await vault.findUnusedAttachments(branch), []);
+    // Once the history is gone nothing refers to it, so it is reported again.
+    await vault.writeNote(branch, note.id, "still no image", 0);
+    assert.deepEqual((await vault.findUnusedAttachments(branch)).map((a) => a.id), [picture.id]);
   });
 });
 

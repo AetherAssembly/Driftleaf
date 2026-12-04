@@ -5,6 +5,7 @@ use aes_gcm::{
     Aes256Gcm, Nonce, Tag,
 };
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -106,6 +107,76 @@ pub(crate) fn valid_attachment_meta(value: &Value) -> bool {
         && value["createdAt"].is_number()
 }
 
+/// The id of the canvas made from a branch's pre-canvas workspace (`canvasItems`). It is
+/// fixed rather than random so that every read of an unmigrated manifest yields the same
+/// canvas: a random id changed on each open until the first save, and a card layout the
+/// renderer had already sent back would then name a canvas that no longer existed.
+const MIGRATED_CANVAS_ID: &str = "00000000-0000-4000-8000-000000000000";
+
+fn valid_canvas_item(item: &Value) -> bool {
+    item["id"].as_str().is_some_and(valid_id)
+        && matches!(item["kind"].as_str(), Some("note" | "database"))
+        && item["targetId"].is_string()
+        && ["x", "y"].iter().all(|axis| {
+            item[*axis].as_f64().is_some_and(|value| value.is_finite() && (0.0..=10000.0).contains(&value))
+        })
+}
+
+/// The usable items of a canvas: well formed, each id once (the first wins), at most 500.
+fn clean_canvas_items(items: &Value) -> Vec<Value> {
+    let mut seen = HashSet::new();
+    items
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| valid_canvas_item(item) && seen.insert(item["id"].as_str().unwrap().to_string()))
+        .take(500)
+        .cloned()
+        .collect()
+}
+
+/// Makes the canvas list safe to hand to the renderer, which sends the whole of it back on
+/// every change. One damaged entry (a bad id, a duplicated or over-long name, an item with
+/// a coordinate out of range) would otherwise make every later save fail validation. Damage
+/// is repaired, never fatal: an unusable item is dropped, a name is replaced. What cannot be
+/// checked here (whether an item's target still exists) is the reconcile pass's job.
+fn sanitize_canvases(manifest: &mut Value) {
+    let mut seen_ids = HashSet::new();
+    let mut seen_names = HashSet::new();
+    let mut canvases = Vec::new();
+    for canvas in manifest["canvases"].as_array().cloned().unwrap_or_default() {
+        let Some(id) = canvas["id"].as_str().filter(|id| valid_id(id)) else { continue };
+        if canvases.len() >= 100 || !seen_ids.insert(id.to_string()) {
+            continue;
+        }
+        let name = canvas["name"].as_str().map(js_trim).unwrap_or_default();
+        let mut name = if name.is_empty() || name.encode_utf16().count() > 80 {
+            "Canvas".to_string()
+        } else {
+            name.to_string()
+        };
+        let base = name.clone();
+        let mut suffix = 1;
+        while !seen_names.insert(name.to_lowercase()) {
+            suffix += 1;
+            name = format!("{base} {suffix}");
+        }
+        let items = clean_canvas_items(&canvas["items"]);
+        canvases.push(json!({ "id": id, "name": name, "items": items }));
+    }
+    if canvases.is_empty() {
+        let items = clean_canvas_items(&manifest["canvasItems"]);
+        canvases.push(json!({ "id": MIGRATED_CANVAS_ID, "name": "Workspace", "items": items }));
+    }
+    let active = manifest["activeCanvasId"]
+        .as_str()
+        .filter(|active| canvases.iter().any(|canvas| canvas["id"].as_str() == Some(*active)))
+        .unwrap_or_else(|| canvases[0]["id"].as_str().unwrap())
+        .to_string();
+    manifest["canvases"] = Value::Array(canvases);
+    manifest["activeCanvasId"] = json!(active);
+}
+
 // The part of parseManifest() in src/main/vault.ts this crate applies on every read of a
 // manifest: the notes/folders shape check, defaulting the optional lists, and silently
 // dropping damaged Trash and attachment entries. A damaged entry must never stop a branch
@@ -121,20 +192,7 @@ pub(crate) fn parse_manifest(mut manifest: Value) -> Result<Value, String> {
             manifest[key] = json!([]);
         }
     }
-    if manifest["canvases"].as_array().is_some_and(Vec::is_empty) {
-        let id = random_uuid_v4();
-        manifest["canvases"] = json!([{ "id": id, "name": "Workspace", "items": manifest["canvasItems"].clone() }]);
-        manifest["activeCanvasId"] = json!(manifest["canvases"][0]["id"].clone());
-    } else if !manifest["activeCanvasId"].as_str().is_some_and(|id| {
-        manifest["canvases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|canvas| canvas["id"].as_str() == Some(id))
-    }) {
-        manifest["activeCanvasId"] =
-            json!(manifest["canvases"][0]["id"].as_str().unwrap_or(""));
-    }
+    sanitize_canvases(&mut manifest);
     let object = manifest.as_object_mut().unwrap();
     for (key, valid) in [
         ("trash", valid_trash_entry as fn(&Value) -> bool),
@@ -264,12 +322,18 @@ pub fn derive_key(passphrase: &str, salt: &[u8]) -> Result<Key, String> {
 
 // Existing Node format: 12-byte nonce, 16-byte detached GCM tag, ciphertext.
 pub fn encrypt(plaintext: &[u8], key: &Key) -> Result<Vec<u8>, String> {
+    encrypt_with_aad(plaintext, key, b"")
+}
+
+/// Same framing as `encrypt`, with additional authenticated data. The data is not stored; the
+/// reader must supply the identical bytes or authentication fails.
+pub fn encrypt_with_aad(plaintext: &[u8], key: &Key, aad: &[u8]) -> Result<Vec<u8>, String> {
     let mut nonce = [0u8; 12];
     OsRng.fill_bytes(&mut nonce);
     let cipher = Aes256Gcm::new_from_slice(key.as_ref()).map_err(|_| "Invalid key")?;
     let mut ciphertext = plaintext.to_vec();
     let tag = cipher
-        .encrypt_in_place_detached(Nonce::from_slice(&nonce), b"", &mut ciphertext)
+        .encrypt_in_place_detached(Nonce::from_slice(&nonce), aad, &mut ciphertext)
         .map_err(|_| "Encryption failed")?;
     let mut packed = Vec::with_capacity(28 + ciphertext.len());
     packed.extend_from_slice(&nonce);
@@ -279,6 +343,10 @@ pub fn encrypt(plaintext: &[u8], key: &Key) -> Result<Vec<u8>, String> {
 }
 
 pub fn decrypt(packed: &[u8], key: &Key) -> Result<Zeroizing<Vec<u8>>, String> {
+    decrypt_with_aad(packed, key, b"")
+}
+
+pub fn decrypt_with_aad(packed: &[u8], key: &Key, aad: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
     if packed.len() < 28 {
         return Err("Encrypted file is truncated".into());
     }
@@ -287,7 +355,7 @@ pub fn decrypt(packed: &[u8], key: &Key) -> Result<Zeroizing<Vec<u8>>, String> {
     cipher
         .decrypt_in_place_detached(
             Nonce::from_slice(&packed[..12]),
-            b"",
+            aad,
             &mut plaintext,
             Tag::from_slice(&packed[12..28]),
         )
@@ -352,6 +420,43 @@ mod manifest_tests {
         assert_eq!(js_trim("\u{FEFF} \t a b \u{3000}\n"), "a b");
         // U+0085 is whitespace to Rust's trim() but not to JavaScript's.
         assert_eq!(js_trim("\u{0085}a\u{0085}"), "\u{0085}a\u{0085}");
+    }
+
+    #[test]
+    fn a_manifest_without_canvases_migrates_to_the_same_canvas_on_every_read() {
+        let item = |id: &str, x: f64| json!({ "id": id, "kind": "note", "targetId": ID, "x": x, "y": 5 });
+        let manifest = json!({
+            "notes": [], "folders": [],
+            "canvasItems": [item(ID, 10.0), item(ID, 20.0), item("22222222-2222-2222-2222-222222222222", -1.0)],
+        });
+        let (first, second) = (parse_manifest(manifest.clone()).unwrap(), parse_manifest(manifest).unwrap());
+        assert_eq!(first["canvases"], second["canvases"]);
+        assert_eq!(first["canvases"][0]["name"], "Workspace");
+        assert_eq!(first["activeCanvasId"], first["canvases"][0]["id"]);
+        // A repeated id and an out-of-range coordinate are dropped; the first of each id stays.
+        assert_eq!(first["canvases"][0]["items"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn damaged_canvas_entries_are_repaired_not_fatal_or_left_to_break_every_save() {
+        let other = "33333333-3333-3333-3333-333333333333";
+        let parsed = parse_manifest(json!({
+            "notes": [], "folders": [],
+            "canvases": [
+                { "id": ID, "name": "  Plans  ", "items": [] },
+                { "id": other, "name": "plans", "items": "not a list" },
+                { "id": ID, "name": "Duplicate id", "items": [] },
+                { "id": "bad", "name": "Bad id", "items": [] },
+                { "id": "44444444-4444-4444-4444-444444444444", "name": "", "items": [] },
+            ],
+            "activeCanvasId": "missing",
+        }))
+        .unwrap();
+        let canvases = parsed["canvases"].as_array().unwrap();
+        let names: Vec<_> = canvases.iter().map(|canvas| canvas["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["Plans", "plans 2", "Canvas"]);
+        assert!(canvases[1]["items"].as_array().unwrap().is_empty());
+        assert_eq!(parsed["activeCanvasId"], ID);
     }
 
     #[test]

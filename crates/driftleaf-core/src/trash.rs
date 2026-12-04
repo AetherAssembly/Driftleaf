@@ -686,7 +686,7 @@ mod tests {
         let mut branch = legacy_key_branch(&root);
         let note = id_of(&branch.create_note("", "History").unwrap());
         branch.write_note_with_history(&note, "first", 2).unwrap();
-        branch.write_note_with_history(&note, "second", 2).unwrap();
+        branch.write_note_versioned(&note, "second", 2, 0).unwrap();
         let history = branch.note_history_path(&note).unwrap();
         assert!(history.exists());
         branch.delete_note(&note).unwrap();
@@ -706,13 +706,35 @@ mod tests {
     }
 
     #[test]
+    fn rapid_saves_share_a_version_and_a_restore_always_keeps_the_text_it_replaces() {
+        let root = temp_root("history-gap");
+        let mut branch = legacy_key_branch(&root);
+        let note = id_of(&branch.create_note("", "History").unwrap());
+        // Autosave: many saves within the gap leave one saved version, the first.
+        for text in ["a", "ab", "abc", "abcd", "abcde"] {
+            branch.write_note_with_history(&note, text, 10).unwrap();
+        }
+        let versions = branch.list_note_versions(&note).unwrap();
+        assert_eq!(versions.as_array().unwrap().len(), 1);
+        let kept = versions[0]["id"].as_str().unwrap().to_string();
+        let kept_text = decrypt(&fs::read(branch.note_history_path(&note).unwrap().join(&kept)).unwrap(), &branch.key).unwrap();
+        assert_eq!(kept_text.as_slice(), b"a");
+
+        // Restoring inside the gap still saves "abcde" first, so the restore can be undone.
+        branch.restore_note_version(&note, &kept, 10).unwrap();
+        assert_eq!(branch.read_note(&note).unwrap(), "a");
+        assert_eq!(branch.list_note_versions(&note).unwrap().as_array().unwrap().len(), 2);
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
     fn note_versions_are_bounded_and_restorable() {
         let root = temp_root("history");
         let mut branch = legacy_key_branch(&root);
         let note = id_of(&branch.create_note("", "History").unwrap());
         branch.write_note_with_history(&note, "first", 2).unwrap();
-        branch.write_note_with_history(&note, "second", 2).unwrap();
-        branch.write_note_with_history(&note, "third", 2).unwrap();
+        branch.write_note_versioned(&note, "second", 2, 0).unwrap();
+        branch.write_note_versioned(&note, "third", 2, 0).unwrap();
         let versions = branch.list_note_versions(&note).unwrap();
         assert_eq!(versions.as_array().unwrap().len(), 2);
         let latest = versions[0]["id"].as_str().unwrap();

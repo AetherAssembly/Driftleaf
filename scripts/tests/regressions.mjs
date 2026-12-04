@@ -296,6 +296,21 @@ test("failed drafts survive for retry and prevent a successful flush acknowledge
   assert.equal(persisted, "keep this edit");
 });
 
+test("a rejected snapshot draft is dropped so it cannot block later flushes", async () => {
+  const drafts = new DraftWrites();
+  let noteWrites = 0;
+  drafts.set("canvas", async () => {
+    throw new Error("The canvas contains an invalid item");
+  }, { discardOnFailure: true });
+  drafts.set("note:a", async () => {
+    noteWrites += 1;
+  });
+  await assert.rejects(drafts.flush(), /invalid item/);
+  // The canvas draft is gone, so the next flush reaches the note instead of failing again.
+  await drafts.flush();
+  assert.equal(noteWrites, 1);
+});
+
 test("close flush waits for in-flight saves and the latest edit", async () => {
   const drafts = new DraftWrites();
   let release;
@@ -580,6 +595,58 @@ test("service: attachments cross the bridge as base64 and can be saved as a decr
   });
 });
 
+test("service: a large attachment can be uploaded in pieces, and a bad upload leaves nothing behind", async () => {
+  await temporaryBranch(async (directory) => {
+    const service = serviceHarness();
+    await service.vault.create(directory, "upload-passphrase", "blank");
+    const bytes = Buffer.alloc(vault.ATTACHMENT_CHUNK_BYTES * 2 + 7, 9);
+    const { uploadId } = await service.attachments.beginUpload(
+      "big.bin",
+      "application/octet-stream",
+      bytes.length,
+    );
+    for (let offset = 0; offset < bytes.length; offset += vault.ATTACHMENT_CHUNK_BYTES) {
+      await service.attachments.appendUpload(
+        uploadId,
+        bytes.subarray(offset, offset + vault.ATTACHMENT_CHUNK_BYTES).toString("base64"),
+      );
+    }
+    const meta = await service.attachments.finishUpload(uploadId);
+    assert.equal(meta.size, bytes.length);
+    assert.equal(meta.chunkCount, 3);
+    assert.deepEqual({ ...(await service.attachments.meta(meta.id)) }, { ...meta });
+    assert.deepEqual(
+      Buffer.from((await service.attachments.read(meta.id)).dataBase64, "base64"),
+      bytes,
+    );
+    // A finished upload is closed.
+    await assert.rejects(service.attachments.appendUpload(uploadId, "AA=="), /not open/);
+
+    // Too much data ends the upload; ending early is refused; both leave no attachment.
+    const over = await service.attachments.beginUpload("a", "text/plain", 4);
+    await assert.rejects(
+      service.attachments.appendUpload(over.uploadId, Buffer.alloc(5).toString("base64")),
+      /More data arrived/,
+    );
+    await assert.rejects(service.attachments.finishUpload(over.uploadId), /not open/);
+    const short = await service.attachments.beginUpload("a", "text/plain", 4);
+    await service.attachments.appendUpload(short.uploadId, Buffer.alloc(2).toString("base64"));
+    await assert.rejects(service.attachments.finishUpload(short.uploadId), /before all of its data/);
+    assert.equal((await service.attachments.list()).length, 1);
+
+    // At most a few uploads at once, and locking drops the rest.
+    const open = [];
+    for (let index = 0; index < 4; index += 1) {
+      open.push(await service.attachments.beginUpload("a", "text/plain", 4));
+    }
+    await assert.rejects(service.attachments.beginUpload("a", "text/plain", 4), /Too many uploads/);
+    await service.vault.lock();
+    await service.vault.unlock(directory, "upload-passphrase");
+    await assert.rejects(service.attachments.appendUpload(open[0].uploadId, "AA=="), /not open/);
+    await service.vault.lock();
+  });
+});
+
 test("service: passphrase change takes effect for the next unlock and export honours the picker", async () => {
   await temporaryBranch(async (directory) => {
     const exportParent = `${directory}-export`;
@@ -674,7 +741,38 @@ test("settings store validates accent colors and network-free custom CSS", async
       () => validateCustomCss(".app { background: image-set ('remote.png' 1x); }"),
       /external resources/,
     );
+    // A browser ends a string at a raw newline, so this url() is real CSS even though a
+    // quote-matching scan sees it inside the string that closes on the last line.
+    for (const newline of ["\n", "\r", "\f"]) {
+      assert.throws(
+        () =>
+          validateCustomCss(
+            `a{content:"${newline}}${newline}.app{background:url(https://example.test/x)}${newline}b{content:"${newline}}`,
+          ),
+        /unfinished string/,
+      );
+    }
   });
+});
+
+test("every bridge call is in the renderer allowlist, and the allowlists agree", () => {
+  const readList = (file) => JSON.parse(readFileSync(path.join(root, file), "utf8"));
+  const tauriList = readList("src-tauri/public-methods.json");
+  const sidecarList = readList("sidecar/public-methods.json");
+  assert.deepEqual(tauriList, sidecarList);
+  const bridge = readFileSync(path.join(root, "src/tauri-bridge/index.ts"), "utf8");
+  const called = [...bridge.matchAll(/call\("([a-zA-Z]+\.[a-zA-Z]+)"/g)].map((match) => match[1]);
+  assert.ok(called.length > 40, "the bridge scan should find the renderer's calls");
+  assert.deepEqual(
+    called.filter((method) => !tauriList.includes(method)),
+    [],
+  );
+  const service = readFileSync(path.join(root, "crates/driftleaf-core/src/service.rs"), "utf8");
+  const main = readFileSync(path.join(root, "src-tauri/src/main.rs"), "utf8");
+  assert.deepEqual(
+    tauriList.filter((method) => !service.includes(`"${method}"`) && !main.includes(`"${method}"`)),
+    [],
+  );
 });
 
 test("branch personalization is encrypted, normalized, and survives reopening", async () => {

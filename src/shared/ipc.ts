@@ -212,6 +212,9 @@ export interface AttachmentMeta {
   createdAt: number;
   chunkSize?: number;
   chunkCount?: number;
+  // 2: each chunk is authenticated together with the attachment id, its position, the chunk
+  // count and the total size. Absent on attachments saved before that (empty associated data).
+  chunkFormat?: number;
 }
 
 // An attachment together with the notes that refer to it (live or in Trash).
@@ -378,6 +381,16 @@ export interface DriftleafApi {
   attachments: {
     add(name: string, mimeType: string, dataBase64: string): Promise<AttachmentMeta>;
     read(id: string): Promise<AttachmentContent>;
+    // The attachment's details without its bytes, so a large file can be recognised before
+    // anything is decrypted.
+    meta(id: string): Promise<AttachmentMeta>;
+    // Chunked upload for files too large to send in one call: declare the size, send the
+    // bytes in pieces (base64, about 4 MB each), then finish. abortUpload discards a
+    // half-sent file; locking the branch does the same.
+    beginUpload(name: string, mimeType: string, size: number): Promise<{ uploadId: string }>;
+    appendUpload(uploadId: string, dataBase64: string): Promise<void>;
+    finishUpload(uploadId: string): Promise<AttachmentMeta>;
+    abortUpload(uploadId: string): Promise<void>;
     list(): Promise<AttachmentMeta[]>;
     listUsage(): Promise<AttachmentUsage[]>;
     // Deletes one attachment even if a note still refers to it; the UI warns first.
@@ -386,6 +399,11 @@ export interface DriftleafApi {
     saveCopy(id: string): Promise<boolean>;
     unused(): Promise<UnusedAttachments>;
     removeUnused(): Promise<UnusedAttachments>;
+    // Encrypted attachment files that no attachment entry points to (older than a day, so
+    // nothing in progress). Counting is free; removing is deliberate and never automatic,
+    // because after a damaged branch record was rebuilt such a file can be the only copy.
+    orphans(): Promise<UnusedAttachments>;
+    removeOrphans(): Promise<UnusedAttachments>;
   };
   folders: {
     create(folderPath: string): Promise<void>;

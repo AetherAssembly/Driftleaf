@@ -22,6 +22,9 @@ const MAX_IMPORT_ENTRIES: usize = 20_000;
 const MAX_IMPORT_ENTRY_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_ENEX_FILE_BYTES: u64 = 100 * 1024 * 1024;
 const MAX_KEEP_ATTACHMENT_BYTES: u64 = 512 * 1024 * 1024;
+// Everything one import may store as attachments. Without it a small archive could name one
+// highly compressible 512 MiB entry from thousands of notes and fill the disk.
+const MAX_IMPORT_ATTACHMENT_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_TEMPLATE_ARCHIVE_BYTES: usize = 25 * 1024 * 1024;
 
 pub struct ImportResult {
@@ -347,18 +350,11 @@ fn safe_keep_archive_path(value: &str) -> Result<String, String> {
     Ok(normalized)
 }
 
-fn resolve_keep_archive_attachment<R: Read + std::io::Seek>(
-    archive: &mut zip::ZipArchive<R>,
-    note_path: &str,
-    reference: &str,
-) -> Result<Option<Vec<u8>>, String> {
-    let reference = safe_keep_archive_path(reference)?;
-    let note_path = safe_keep_archive_path(note_path)?;
-    let relative_path = note_path
-        .rsplit_once('/')
-        .map(|(directory, _)| format!("{directory}/{reference}"))
-        .unwrap_or_else(|| reference.clone());
-    let candidates = [reference, relative_path];
+/// Every file in a Takeout archive as `(normalized path, name as stored)`. Built once per
+/// import: looking attachments up used to rescan the whole archive for each one.
+type KeepArchiveIndex = Vec<(String, String)>;
+
+fn index_keep_archive<R: Read + std::io::Seek>(archive: &mut zip::ZipArchive<R>) -> Result<KeepArchiveIndex, String> {
     let mut entry_names = Vec::new();
     for index in 0..archive.len() {
         let entry = archive
@@ -375,6 +371,22 @@ fn resolve_keep_archive_attachment<R: Read + std::io::Seek>(
             entry_names.push((name, original_name));
         }
     }
+    Ok(entry_names)
+}
+
+/// The stored name of the archive entry a note's `filePath` refers to, if any.
+fn find_keep_archive_entry(
+    entry_names: &KeepArchiveIndex,
+    note_path: &str,
+    reference: &str,
+) -> Result<Option<String>, String> {
+    let reference = safe_keep_archive_path(reference)?;
+    let note_path = safe_keep_archive_path(note_path)?;
+    let relative_path = note_path
+        .rsplit_once('/')
+        .map(|(directory, _)| format!("{directory}/{reference}"))
+        .unwrap_or_else(|| reference.clone());
+    let candidates = [reference, relative_path];
     let mut matched = candidates
         .iter()
         .find_map(|candidate| {
@@ -400,21 +412,82 @@ fn resolve_keep_archive_attachment<R: Read + std::io::Seek>(
             }
         }
     }
-    let Some(entry_name) = matched else {
-        return Ok(None);
-    };
-    let mut entry = archive
-        .by_name(&entry_name)
-        .map_err(|error| error.to_string())?;
-    if entry.size() > MAX_KEEP_ATTACHMENT_BYTES {
-        return Err("attachment exceeds the 512 MiB size limit".into());
+    Ok(matched)
+}
+
+/// The attachments one archive import has stored. Each archive entry is stored once however
+/// many notes refer to it, and what the whole import stores is capped.
+struct KeepArchiveAttachments {
+    /// Template archives come from the network; they never get to store attachments.
+    enabled: bool,
+    index: Option<KeepArchiveIndex>,
+    stored: std::collections::HashMap<String, Result<Value, String>>,
+    bytes: u64,
+}
+
+impl KeepArchiveAttachments {
+    fn new(enabled: bool) -> Self {
+        Self { enabled, index: None, stored: std::collections::HashMap::new(), bytes: 0 }
     }
-    let mut bytes = Vec::new();
-    entry.read_to_end(&mut bytes).map_err(|error| error.to_string())?;
-    if bytes.len() as u64 > MAX_KEEP_ATTACHMENT_BYTES {
-        return Err("attachment exceeds the 512 MiB size limit".into());
+
+    /// `Ok(None)`: the archive has no such file.
+    fn import<R: Read + std::io::Seek>(
+        &mut self,
+        branch: &mut Branch,
+        archive: &mut zip::ZipArchive<R>,
+        note_path: &str,
+        reference: &str,
+        name: &str,
+        mime_type: &str,
+    ) -> Result<Option<Value>, String> {
+        if !self.enabled {
+            return Err("attachments are not imported from template archives".into());
+        }
+        if self.index.is_none() {
+            self.index = Some(index_keep_archive(archive)?);
+        }
+        let Some(entry_name) = find_keep_archive_entry(self.index.as_ref().unwrap(), note_path, reference)? else {
+            return Ok(None);
+        };
+        if let Some(done) = self.stored.get(&entry_name) {
+            return done.clone().map(Some);
+        }
+        let outcome = self.store(branch, archive, &entry_name, name, mime_type);
+        self.stored.insert(entry_name, outcome.clone());
+        outcome.map(Some)
     }
-    Ok(Some(bytes))
+
+    fn store<R: Read + std::io::Seek>(
+        &mut self,
+        branch: &mut Branch,
+        archive: &mut zip::ZipArchive<R>,
+        entry_name: &str,
+        name: &str,
+        mime_type: &str,
+    ) -> Result<Value, String> {
+        let mut entry = archive.by_name(entry_name).map_err(|error| error.to_string())?;
+        let size = entry.size();
+        if size > MAX_KEEP_ATTACHMENT_BYTES {
+            return Err("attachment exceeds the 512 MiB size limit".into());
+        }
+        if self.bytes.saturating_add(size) > MAX_IMPORT_ATTACHMENT_TOTAL_BYTES {
+            return Err("this import has reached its attachment size limit (2 GiB)".into());
+        }
+        let mut bytes = Vec::new();
+        // The declared size is only trusted as far as the limit: read one byte past it so a
+        // lying entry cannot allocate more than that.
+        (&mut entry)
+            .take(MAX_KEEP_ATTACHMENT_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| error.to_string())?;
+        drop(entry);
+        if bytes.len() as u64 > MAX_KEEP_ATTACHMENT_BYTES {
+            return Err("attachment exceeds the 512 MiB size limit".into());
+        }
+        let meta = branch.add_attachment(name, mime_type, &bytes)?;
+        self.bytes += bytes.len() as u64;
+        Ok(meta)
+    }
 }
 
 impl Branch {
@@ -451,12 +524,16 @@ impl Branch {
     /// One bad file never aborts the rest of the batch.
     pub fn import_files(&mut self, file_paths: &[impl AsRef<Path>], target_folder: &str) -> ImportResult {
         let mut result = ImportResult { imported: Vec::new(), imported_databases: Vec::new(), skipped: Vec::new() };
+        self.begin_manifest_batch();
         for file_path in file_paths {
             let file_path = file_path.as_ref();
             let base_name = file_path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             let ext = file_path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
             let outcome: Result<(), String> = (|| {
                 if ext == "md" {
+                    if std::fs::metadata(file_path).map_err(|e| e.to_string())?.len() > MAX_IMPORT_ENTRY_BYTES {
+                        return Err(format!("file too large to import (over {}MB)", MAX_IMPORT_ENTRY_BYTES / (1024 * 1024)));
+                    }
                     let content = decode_strict_utf8(std::fs::read(file_path).map_err(|e| e.to_string())?)?;
                     let title = file_path.file_stem().map(|s| s.to_string_lossy().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "Untitled".into());
                     self.ensure_folder_chain(target_folder)?;
@@ -536,8 +613,9 @@ impl Branch {
                         result.imported.push(meta);
                     }
                 } else if ext == "zip" {
-                    let bytes = std::fs::read(file_path).map_err(|e| e.to_string())?;
-                    let sub = self.import_zip_bytes(&bytes, &base_name, target_folder);
+                    // Read from the file, not into memory: a Takeout with media is gigabytes.
+                    let file = std::fs::File::open(file_path).map_err(|e| e.to_string())?;
+                    let sub = self.import_zip_reader(std::io::BufReader::new(file), &base_name, target_folder);
                     result.imported.extend(sub.imported);
                     result.imported_databases.extend(sub.imported_databases);
                     result.skipped.extend(sub.skipped);
@@ -588,11 +666,16 @@ impl Branch {
                 result.skipped.push(format!("{base_name} ({message})"));
             }
         }
+        if let Err(error) = self.end_manifest_batch() {
+            // The notes are on disk and in memory; the next change saves the index again,
+            // and unlocking recovers any that this left out.
+            result.skipped.push(format!("The branch index could not be saved ({error})"));
+        }
         result
     }
 
-    fn import_zip_bytes(&mut self, bytes: &[u8], archive_name: &str, target_folder: &str) -> ImportResult {
-        let archive = match zip::ZipArchive::new(std::io::Cursor::new(bytes)) {
+    fn import_zip_reader<R: Read + std::io::Seek>(&mut self, reader: R, archive_name: &str, target_folder: &str) -> ImportResult {
+        let archive = match zip::ZipArchive::new(reader) {
             Ok(archive) => archive,
             Err(error) => {
                 return ImportResult {
@@ -607,10 +690,21 @@ impl Branch {
 
     fn import_zip_entries<R: Read + std::io::Seek>(
         &mut self,
-        mut archive: zip::ZipArchive<R>,
+        archive: zip::ZipArchive<R>,
         archive_name: &str,
         target_folder: &str,
     ) -> ImportResult {
+        self.import_zip_entries_with(archive, archive_name, target_folder, true)
+    }
+
+    fn import_zip_entries_with<R: Read + std::io::Seek>(
+        &mut self,
+        mut archive: zip::ZipArchive<R>,
+        archive_name: &str,
+        target_folder: &str,
+        attachments_allowed: bool,
+    ) -> ImportResult {
+        let mut keep_attachments = KeepArchiveAttachments::new(attachments_allowed);
         let mut result = ImportResult { imported: Vec::new(), imported_databases: Vec::new(), skipped: Vec::new() };
         if archive.len() > MAX_IMPORT_ENTRIES {
             result.skipped.push(format!("{archive_name} (archive has too many entries — over {MAX_IMPORT_ENTRIES})"));
@@ -728,31 +822,20 @@ impl Branch {
                                         .as_str()
                                         .or_else(|| attachment["mimeType"].as_str())
                                         .unwrap_or("application/octet-stream");
-                                    match resolve_keep_archive_attachment(
+                                    match keep_attachments.import(
+                                        self,
                                         &mut archive,
                                         &rel_path,
                                         file_path,
+                                        attachment_name,
+                                        mime_type,
                                     ) {
-                                        Ok(Some(data)) => {
-                                            match self.add_attachment(
-                                                attachment_name,
-                                                mime_type,
-                                                &data,
-                                            ) {
-                                                Ok(meta) => {
-                                                    attachments
-                                                        .insert(file_path.to_string(), meta);
-                                                }
-                                                Err(error) => {
-                                                    attachment_errors
-                                                        .insert(file_path.to_string(), error);
-                                                }
-                                            }
+                                        Ok(Some(meta)) => {
+                                            attachments.insert(file_path.to_string(), meta);
                                         }
                                         Ok(None) => {}
                                         Err(error) => {
-                                            attachment_errors
-                                                .insert(file_path.to_string(), error);
+                                            attachment_errors.insert(file_path.to_string(), error);
                                         }
                                     }
                                 }
@@ -822,7 +905,14 @@ impl Branch {
         if safe_name.is_empty() {
             return Err("Template name is invalid".into());
         }
-        let result = self.import_zip_entries(zip_archive, &format!("{safe_name}.zip"), &format!("Community templates/{safe_name}"));
+        self.begin_manifest_batch();
+        let result = self.import_zip_entries_with(
+            zip_archive,
+            &format!("{safe_name}.zip"),
+            &format!("Community templates/{safe_name}"),
+            false,
+        );
+        self.end_manifest_batch()?;
         Ok(result.to_json())
     }
 }
@@ -884,6 +974,98 @@ mod tests {
         assert_eq!(result.imported[0]["title"], "safe");
         assert_eq!(result.skipped.len(), 1);
         assert!(result.skipped[0].contains("unsafe path in archive"));
+
+        std::fs::remove_dir_all(&temp).ok();
+    }
+    fn keep_archive() -> Vec<u8> {
+        let note = |text: &str| {
+            format!(
+                r#"{{"textContent":"{text}","attachments":[{{"filePath":"shared.bin","mimetype":"application/octet-stream"}}]}}"#
+            )
+        };
+        let (one, two) = (note("one"), note("two"));
+        zip_with_raw_entry_names(&[
+            ("Takeout/Keep/one.json", one.as_bytes()),
+            ("Takeout/Keep/two.json", two.as_bytes()),
+            ("Takeout/Keep/shared.bin", &[7u8; 64]),
+        ])
+    }
+
+    #[test]
+    fn notes_naming_one_archive_entry_share_a_single_stored_attachment() {
+        let temp = std::env::temp_dir().join(format!("driftleaf-import-unit-{}", crate::random_hex(8)));
+        std::fs::create_dir_all(&temp).unwrap();
+        let mut branch = open_branch(&temp, "Test fixture passphrase");
+
+        let archive = zip::ZipArchive::new(std::io::Cursor::new(keep_archive())).unwrap();
+        let result = branch.import_zip_entries(archive, "keep.zip", "");
+        assert_eq!(result.imported.len(), 2);
+        assert!(result.skipped.is_empty(), "{:?}", result.skipped);
+        assert_eq!(branch.attachments().len(), 1, "one entry, one stored attachment");
+
+        std::fs::remove_dir_all(&temp).ok();
+    }
+
+    #[test]
+    fn template_archives_never_store_attachments() {
+        let temp = std::env::temp_dir().join(format!("driftleaf-import-unit-{}", crate::random_hex(8)));
+        std::fs::create_dir_all(&temp).unwrap();
+        let mut branch = open_branch(&temp, "Test fixture passphrase");
+
+        let result = branch.import_template_archive(&keep_archive(), "Starter").unwrap();
+        assert_eq!(result["imported"].as_array().unwrap().len(), 2);
+        assert!(branch.attachments().is_empty());
+        assert!(result["skipped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|reason| reason.as_str().unwrap().contains("not imported from template archives")));
+
+        std::fs::remove_dir_all(&temp).ok();
+    }
+
+    #[test]
+    fn a_zip_on_disk_is_imported_without_reading_it_into_memory_first() {
+        let temp = std::env::temp_dir().join(format!("driftleaf-import-unit-{}", crate::random_hex(8)));
+        std::fs::create_dir_all(&temp).unwrap();
+        let mut branch = open_branch(&temp, "Test fixture passphrase");
+        let file = temp.join("keep.zip");
+        std::fs::write(&file, keep_archive()).unwrap();
+
+        let result = branch.import_files(&[file], "");
+        assert_eq!(result.imported.len(), 2);
+        assert_eq!(branch.attachments().len(), 1);
+
+        std::fs::remove_dir_all(&temp).ok();
+    }
+    #[test]
+    fn an_import_defers_manifest_writes_but_saves_every_note() {
+        let temp = std::env::temp_dir().join(format!("driftleaf-import-unit-{}", crate::random_hex(8)));
+        std::fs::create_dir_all(&temp).unwrap();
+        let mut branch = open_branch(&temp, "Test fixture passphrase");
+
+        // Inside a batch the manifest on disk lags behind the notes created...
+        branch.begin_manifest_batch();
+        for title in ["a", "b", "c"] {
+            branch.create_note("", title).unwrap();
+        }
+        let on_disk = |root: &Path| Branch::open(root, "Test fixture passphrase").unwrap().manifest["notes"].as_array().unwrap().len();
+        assert_eq!(on_disk(&temp), 0);
+        // ...until the batch ends, or fills up and writes anyway.
+        branch.end_manifest_batch().unwrap();
+        assert_eq!(on_disk(&temp), 3);
+
+        let files: Vec<_> = (0..120)
+            .map(|index| {
+                let file = temp.join(format!("note-{index}.md"));
+                std::fs::write(&file, format!("body {index}")).unwrap();
+                file
+            })
+            .collect();
+        let result = branch.import_files(&files, "");
+        assert_eq!(result.imported.len(), 120);
+        assert!(result.skipped.is_empty(), "{:?}", result.skipped);
+        assert_eq!(on_disk(&temp), 123);
 
         std::fs::remove_dir_all(&temp).ok();
     }

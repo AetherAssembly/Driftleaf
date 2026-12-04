@@ -183,8 +183,17 @@ export function createDriftleafService(host: ServiceHost): DriftleafService {
     }
   }
 
+  // Reference implementation of the chunked upload commands (Rust streams each piece to disk;
+  // here the pieces are buffered and handed to addAttachment once the upload is complete).
+  const MAX_OPEN_UPLOADS = 4;
+  const uploads = new Map<
+    string,
+    { name: string; mimeType: string; size: number; pieces: Buffer[]; received: number }
+  >();
+
   function lockSession(): Promise<void> {
     return serialized(async () => {
+      uploads.clear();
       host.onSessionReset();
       session.vault?.key.fill(0);
       try {
@@ -338,6 +347,60 @@ export function createDriftleafService(host: ServiceHost): DriftleafService {
         const { meta, data } = await vaultModule.readAttachment(requireVault(), id);
         return { meta, dataBase64: data.toString("base64") };
       }),
+      meta: serializedCommand(async (id: string) => {
+        const meta = vaultModule.listAttachments(requireVault()).find((item) => item.id === id);
+        if (!meta) throw new Error("Attachment not found");
+        return meta;
+      }),
+      beginUpload: serializedCommand(async (name: string, mimeType: string, size: number) => {
+        requireVault();
+        if (typeof name !== "string" || typeof mimeType !== "string") {
+          throw new Error("Invalid attachment");
+        }
+        if (!Number.isSafeInteger(size) || size <= 0) throw new Error("That file is empty");
+        if (size > vaultModule.ATTACHMENT_MAX_BYTES) {
+          throw new Error(
+            `Attachments can be at most ${Math.floor(vaultModule.ATTACHMENT_MAX_BYTES / (1024 * 1024))} MB`,
+          );
+        }
+        if (uploads.size >= MAX_OPEN_UPLOADS) throw new Error("Too many uploads are in progress");
+        const uploadId = randomUUID();
+        uploads.set(uploadId, { name, mimeType, size, pieces: [], received: 0 });
+        return { uploadId };
+      }),
+      appendUpload: serializedCommand(async (uploadId: string, dataBase64: string) => {
+        const upload = uploads.get(uploadId);
+        if (!upload) throw new Error("That upload is not open");
+        try {
+          if (typeof dataBase64 !== "string") throw new Error("Invalid attachment data");
+          const piece = Buffer.from(dataBase64, "base64");
+          if (upload.received + piece.length > upload.size) {
+            throw new Error("More data arrived than the upload declared");
+          }
+          upload.pieces.push(piece);
+          upload.received += piece.length;
+        } catch (error) {
+          uploads.delete(uploadId);
+          throw error;
+        }
+      }),
+      finishUpload: serializedCommand(async (uploadId: string) => {
+        const upload = uploads.get(uploadId);
+        if (!upload) throw new Error("That upload is not open");
+        uploads.delete(uploadId);
+        if (upload.received !== upload.size) {
+          throw new Error("The upload ended before all of its data arrived");
+        }
+        return vaultModule.addAttachment(
+          requireVault(),
+          upload.name,
+          upload.mimeType,
+          Buffer.concat(upload.pieces, upload.size),
+        );
+      }),
+      abortUpload: serializedCommand(async (uploadId: string) => {
+        uploads.delete(uploadId);
+      }),
       list: serializedCommand(() => vaultModule.listAttachments(requireVault())),
       listUsage: serializedCommand(() => vaultModule.listAttachmentUsage(requireVault())),
       remove: serializedCommand(async (id: string) => {
@@ -363,6 +426,14 @@ export function createDriftleafService(host: ServiceHost): DriftleafService {
       }),
       removeUnused: serializedCommand(async () => {
         const { removed, bytes } = await vaultModule.removeUnusedAttachments(requireVault());
+        return { count: removed, bytes };
+      }),
+      orphans: serializedCommand(async () => {
+        const orphans = await vaultModule.findOrphanAttachmentData(requireVault());
+        return { count: orphans.length, bytes: orphans.reduce((sum, item) => sum + item.bytes, 0) };
+      }),
+      removeOrphans: serializedCommand(async () => {
+        const { removed, bytes } = await vaultModule.removeOrphanAttachmentData(requireVault());
         return { count: removed, bytes };
       }),
     },

@@ -552,6 +552,16 @@ function createPlugin(refs: LivePreviewRefs) {
   );
 }
 
+// Notes can come from an import, so only web and mail links may leave the app. A `file:`
+// or custom-protocol link would otherwise be handed to the operating system.
+function isSafeExternalHref(href: string): boolean {
+  try {
+    return ["http:", "https:", "mailto:"].includes(new URL(href).protocol);
+  } catch {
+    return false;
+  }
+}
+
 function linkNavigationHandler(refs: LivePreviewRefs) {
   return EditorView.domEventHandlers({
     mousedown(event, view) {
@@ -572,7 +582,9 @@ function linkNavigationHandler(refs: LivePreviewRefs) {
         // An attachment link saves a decrypted copy where the user chooses; it is never
         // handed to window.open(), which would ask the OS to open "attachment:…".
         if (attachmentId) refs.onOpenAttachmentRef.current(attachmentId);
-        else window.open(link.dataset.href, "_blank", "noopener,noreferrer");
+        else if (isSafeExternalHref(link.dataset.href ?? "")) {
+          window.open(link.dataset.href, "_blank", "noopener,noreferrer");
+        }
         return true;
       }
 

@@ -618,6 +618,10 @@ type TrashEntry =
 
 export const TRASH_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const DEFAULT_NOTE_HISTORY_LIMIT = 10;
+// Autosave writes a note about twice a second while typing. Without a minimum gap every one
+// of those saved a version, and ten versions covered a few seconds. Now an edit is only kept
+// as a version if the newest saved version is at least this old.
+export const NOTE_HISTORY_MIN_INTERVAL_MS = 60_000;
 
 interface Manifest {
   notes: NoteMeta[];
@@ -1938,12 +1942,13 @@ async function inspectVaultData(
   let damagedAttachments = 0;
   for (const attachment of attachmentMetas) {
     try {
-      if (attachment.chunkCount && attachment.chunkCount > 0) {
-        if (!attachment.chunkSize || attachment.chunkSize <= 0) throw new Error("invalid chunks");
-        for (let index = 0; index < attachment.chunkCount; index++) {
-          const bytes = await readFile(attachmentChunkPath(rootPath, attachment.id, index));
-          decrypt(unpackPayload(bytes), key);
-        }
+      const layout = attachmentChunkLayout(attachment);
+      if (layout) {
+        // The same reader the app uses, so a chunk that is missing, swapped, the wrong size or
+        // out of line with the manifest is reported exactly as opening it would fail.
+        await forEachAttachmentChunk(rootPath, key, attachment, layout, () => {});
+        const files = await readdir(path.dirname(attachmentChunkPath(rootPath, attachment.id, 0)));
+        if (files.length !== layout.count) throw new Error("unexpected chunk files");
       } else {
         const bytes = await readFile(attachmentPath(rootPath, attachment.id));
         decrypt(unpackPayload(bytes), key);
@@ -2304,6 +2309,78 @@ function attachmentChunkPath(rootPath: string, id: string, index: number): strin
   return path.join(rootPath, DRIFTLEAF_DIR, "attachments", `${id}.chunks`, `${index}.enc`);
 }
 
+// chunkFormat of attachments whose chunks are authenticated together with their position
+// (see attachmentChunkAad). Attachments saved before that have no chunkFormat and are still
+// read, with empty associated data. The Rust core (attachments.rs) does the same.
+export const ATTACHMENT_CHUNK_FORMAT_BOUND = 2;
+
+interface AttachmentChunkLayout {
+  count: number;
+  chunkSize: number;
+  size: number;
+  bound: boolean;
+}
+
+// The one place a chunked attachment's metadata is checked, for reading it and for the
+// health check alike. Null means a single-file attachment.
+function attachmentChunkLayout(meta: AttachmentMeta): AttachmentChunkLayout | null {
+  if (!meta.chunkCount || meta.chunkCount <= 0) return null;
+  const { chunkCount: count, chunkSize, size } = meta;
+  // The exact count rules out a chunk file that was dropped or added, and the size cap keeps
+  // a damaged `size` from driving a huge allocation.
+  if (
+    !Number.isInteger(count) ||
+    !Number.isInteger(chunkSize) ||
+    !Number.isInteger(size) ||
+    !chunkSize ||
+    chunkSize <= 0 ||
+    size <= 0 ||
+    size > ATTACHMENT_MAX_BYTES ||
+    count !== Math.ceil(size / chunkSize)
+  ) {
+    throw new Error("This attachment's chunk metadata is invalid");
+  }
+  let bound = false;
+  if (meta.chunkFormat !== undefined && meta.chunkFormat !== null) {
+    if (meta.chunkFormat !== ATTACHMENT_CHUNK_FORMAT_BOUND) {
+      throw new Error("This attachment was saved by a newer version of Driftleaf");
+    }
+    bound = true;
+  }
+  return { count, chunkSize: chunkSize as number, size, bound };
+}
+
+function attachmentChunkAad(id: string, index: number, layout: AttachmentChunkLayout): Buffer {
+  return Buffer.from(
+    `driftleaf-attachment-chunk-v2:${id.toLowerCase()}:${index}:${layout.count}:${layout.size}`,
+    "utf-8",
+  );
+}
+
+// Decrypts a chunked attachment chunk by chunk, handing each to `sink`, so a caller that only
+// needs to know it is intact never holds all of it. Every chunk must authenticate (for a bound
+// attachment, in its own position) and be exactly chunkSize bytes except the last.
+async function forEachAttachmentChunk(
+  rootPath: string,
+  key: Buffer,
+  meta: AttachmentMeta,
+  layout: AttachmentChunkLayout,
+  sink: (chunk: Buffer) => void,
+): Promise<void> {
+  for (let index = 0; index < layout.count; index++) {
+    const bytes = await readFile(attachmentChunkPath(rootPath, meta.id, index));
+    const chunk = decrypt(
+      unpackPayload(bytes),
+      key,
+      layout.bound ? attachmentChunkAad(meta.id, index, layout) : undefined,
+    );
+    const expected =
+      index + 1 === layout.count ? layout.size - index * layout.chunkSize : layout.chunkSize;
+    if (chunk.length !== expected) throw new Error("chunk size mismatch");
+    sink(chunk);
+  }
+}
+
 function validAttachmentMeta(value: unknown): value is AttachmentMeta {
   if (!value || typeof value !== "object") return false;
   const item = value as Partial<AttachmentMeta>;
@@ -2393,22 +2470,26 @@ export async function addAttachment(
     createdAt: Date.now(),
   };
   const useChunks = data.length > ATTACHMENT_CHUNK_BYTES;
-  const writtenChunks: string[] = [];
   if (useChunks) {
     meta.chunkSize = ATTACHMENT_CHUNK_BYTES;
     meta.chunkCount = Math.ceil(data.length / ATTACHMENT_CHUNK_BYTES);
+    meta.chunkFormat = ATTACHMENT_CHUNK_FORMAT_BOUND;
   }
   await mkdir(path.join(vault.rootPath, DRIFTLEAF_DIR, "attachments"), { recursive: true });
   try {
     if (useChunks) {
-      const chunkDirectory = path.dirname(attachmentChunkPath(vault.rootPath, meta.id, 0));
-      await mkdir(chunkDirectory, { recursive: true });
-      for (let index = 0; index < (meta.chunkCount ?? 0); index++) {
+      const layout = attachmentChunkLayout(meta)!;
+      await mkdir(path.dirname(attachmentChunkPath(vault.rootPath, meta.id, 0)), {
+        recursive: true,
+      });
+      for (let index = 0; index < layout.count; index++) {
         const start = index * ATTACHMENT_CHUNK_BYTES;
         const chunk = data.subarray(start, Math.min(start + ATTACHMENT_CHUNK_BYTES, data.length));
         const chunkPath = attachmentChunkPath(vault.rootPath, meta.id, index);
-        await writeFileAtomic(chunkPath, packPayload(encrypt(chunk, vault.key)));
-        writtenChunks.push(chunkPath);
+        await writeFileAtomic(
+          chunkPath,
+          packPayload(encrypt(chunk, vault.key, attachmentChunkAad(meta.id, index, layout))),
+        );
       }
     } else {
       await writeFileAtomic(
@@ -2417,9 +2498,13 @@ export async function addAttachment(
       );
     }
   } catch (error) {
-    await Promise.all(
-      writtenChunks.map((chunkPath) => rm(chunkPath, { force: true }).catch(() => {})),
-    );
+    // Nothing indexes chunks already written, so nothing would ever remove them.
+    if (useChunks) {
+      await rm(path.dirname(attachmentChunkPath(vault.rootPath, meta.id, 0)), {
+        recursive: true,
+        force: true,
+      }).catch(() => {});
+    }
     throw error;
   }
   const attachments = attachmentsFor(vault);
@@ -2429,7 +2514,10 @@ export async function addAttachment(
   } catch (error) {
     attachments.splice(attachments.indexOf(meta), 1);
     if (useChunks) {
-      await rm(path.dirname(writtenChunks[0]), { recursive: true, force: true }).catch(() => {});
+      await rm(path.dirname(attachmentChunkPath(vault.rootPath, meta.id, 0)), {
+        recursive: true,
+        force: true,
+      }).catch(() => {});
     } else {
       await rm(attachmentPath(vault.rootPath, meta.id), { force: true }).catch(() => {});
     }
@@ -2444,21 +2532,14 @@ export async function readAttachment(
 ): Promise<{ meta: AttachmentMeta; data: Buffer }> {
   const meta = attachmentsFor(vault).find((item) => item.id === id);
   if (!meta) throw new Error("Attachment not found");
-  if (meta.chunkCount && meta.chunkCount > 0) {
-    if (!meta.chunkSize || meta.chunkSize <= 0 || meta.chunkCount > Math.ceil(meta.size / meta.chunkSize)) {
-      throw new Error("This attachment's chunk metadata is invalid");
-    }
+  const layout = attachmentChunkLayout(meta);
+  if (layout) {
     const chunks: Buffer[] = [];
     try {
-      for (let index = 0; index < meta.chunkCount; index++) {
-        const bytes = await readFile(attachmentChunkPath(vault.rootPath, id, index));
-        chunks.push(decrypt(unpackPayload(bytes), vault.key));
-      }
-      const data = Buffer.concat(chunks, meta.size);
-      if (data.length !== meta.size) {
-        throw new Error("chunk size mismatch");
-      }
-      return { meta, data };
+      await forEachAttachmentChunk(vault.rootPath, vault.key, meta, layout, (chunk) =>
+        chunks.push(chunk),
+      );
+      return { meta, data: Buffer.concat(chunks, meta.size) };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         throw new Error("This attachment's encrypted chunk is missing", { cause: error });
@@ -2510,6 +2591,31 @@ export async function findUnusedAttachments(
     }
     for (const match of content.matchAll(ATTACHMENT_REFERENCE)) {
       referenced.add(match[1].toLowerCase());
+    }
+    // Saved versions refer to attachments too: removing one would leave a restored version
+    // with a broken image. A version that no longer decrypts cannot be restored, so it
+    // protects nothing; any other read failure stops the cleanup.
+    const historyDirectory = noteHistoryPath(vault.rootPath, meta.id);
+    let versions: string[];
+    try {
+      versions = (await readdir(historyDirectory, { withFileTypes: true }))
+        .filter((entry) => entry.isFile() && entry.name.endsWith(".enc"))
+        .map((entry) => entry.name);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+    for (const name of versions) {
+      const bytes = await readFile(path.join(historyDirectory, name));
+      let version: string;
+      try {
+        version = decrypt(unpackPayload(bytes), vault.key).toString("utf-8");
+      } catch {
+        continue;
+      }
+      for (const match of version.matchAll(ATTACHMENT_REFERENCE)) {
+        referenced.add(match[1].toLowerCase());
+      }
     }
   }
   return attachments.filter(
@@ -2598,6 +2704,66 @@ export async function removeUnusedAttachments(
     ]),
   );
   return { removed: unused.length, bytes: unused.reduce((total, item) => total + item.size, 0) };
+}
+
+// Encrypted attachment data (an `<id>.enc` file or `<id>.chunks` folder) that no manifest
+// entry points to: what a failed upload or a lost manifest entry leaves behind. Never removed
+// automatically, because after a manifest has been rebuilt it can be the only copy of an
+// attachment; the Diagnostics screen shows the count and asks first. Anything modified
+// within ATTACHMENT_UNUSED_GRACE_MS (or with no readable timestamp), temp files, and names
+// that are not an attachment id are left out.
+export async function findOrphanAttachmentData(
+  vault: Vault,
+  now = Date.now(),
+): Promise<Array<{ path: string; bytes: number }>> {
+  const directory = path.join(vault.rootPath, DRIFTLEAF_DIR, "attachments");
+  const known = new Set(attachmentsFor(vault).map((item) => item.id.toLowerCase()));
+  let entries: Dirent[];
+  try {
+    entries = await readdir(directory, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const orphans: Array<{ path: string; bytes: number }> = [];
+  for (const entry of entries) {
+    const match = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(enc|chunks)$/i.exec(
+      entry.name,
+    );
+    if (!match) continue;
+    if (entry.isFile() ? match[2] !== "enc" : !entry.isDirectory() || match[2] !== "chunks") continue;
+    if (known.has(match[1].toLowerCase())) continue;
+    const entryPath = path.join(directory, entry.name);
+    try {
+      const info = await stat(entryPath);
+      let newest = info.mtimeMs;
+      let bytes = entry.isFile() ? info.size : 0;
+      if (entry.isDirectory()) {
+        for (const name of await readdir(entryPath)) {
+          const inner = await stat(path.join(entryPath, name));
+          newest = Math.max(newest, inner.mtimeMs);
+          bytes += inner.size;
+        }
+      }
+      if (now - newest >= ATTACHMENT_UNUSED_GRACE_MS) orphans.push({ path: entryPath, bytes });
+    } catch {
+      // Unreadable: treated as recent. Never guess towards deleting.
+    }
+  }
+  return orphans;
+}
+
+export async function removeOrphanAttachmentData(
+  vault: Vault,
+  now = Date.now(),
+): Promise<{ removed: number; bytes: number }> {
+  let removed = 0;
+  let bytes = 0;
+  for (const orphan of await findOrphanAttachmentData(vault, now)) {
+    await rm(orphan.path, { recursive: true, force: true });
+    removed += 1;
+    bytes += orphan.bytes;
+  }
+  return { removed, bytes };
 }
 
 // Changes the passphrase without re-encrypting anything: the data key stays the same and is
@@ -2727,7 +2893,8 @@ export async function restoreNoteVersion(
   } catch {
     throw new Error("That note version is corrupted and cannot be restored");
   }
-  await writeNote(vault, id, content, historyLimit);
+  // No gap here: what the note holds now is saved first, so the restore can be undone.
+  await writeNote(vault, id, content, historyLimit, 0);
   return content;
 }
 
@@ -2738,6 +2905,7 @@ export async function writeNote(
   id: string,
   content: string,
   historyLimit = DEFAULT_NOTE_HISTORY_LIMIT,
+  minSnapshotIntervalMs = NOTE_HISTORY_MIN_INTERVAL_MS,
 ): Promise<void> {
   const meta = vault.manifest.notes.find((n) => n.id === id);
   if (!meta) throw new Error(`Note not found: ${id}`);
@@ -2759,12 +2927,16 @@ export async function writeNote(
       }
       if (previousContent !== content && previousContent.length > 0) {
         const versions = await listNoteVersions(vault, id);
-        const createdAt = Math.max(Date.now(), (versions[0]?.createdAt ?? 0) + 1);
-        await mkdir(historyDirectory, { recursive: true });
-        await writeFileAtomic(
-          path.join(historyDirectory, `${createdAt}-${randomUUID()}.enc`),
-          previous,
-        );
+        const latestAt = versions[0]?.createdAt ?? 0;
+        const now = Date.now();
+        if (latestAt === 0 || now - latestAt >= minSnapshotIntervalMs) {
+          const createdAt = Math.max(now, latestAt + 1);
+          await mkdir(historyDirectory, { recursive: true });
+          await writeFileAtomic(
+            path.join(historyDirectory, `${createdAt}-${randomUUID()}.enc`),
+            previous,
+          );
+        }
       }
     }
   }
@@ -3063,6 +3235,11 @@ export async function importFiles(
     const baseName = path.basename(filePath);
     try {
       if (ext === ".md") {
+        if ((await stat(filePath)).size > MAX_IMPORT_ENTRY_BYTES) {
+          throw new Error(
+            `file too large to import (over ${MAX_IMPORT_ENTRY_BYTES / (1024 * 1024)}MB)`,
+          );
+        }
         const content = decodeStrictUtf8(await readFile(filePath));
         const title = path.basename(filePath, ".md") || "Untitled";
         await ensureFolderChain(vault, targetFolder);
@@ -3135,6 +3312,9 @@ const MAX_IMPORT_ENTRIES = 20_000;
 const MAX_IMPORT_ENTRY_BYTES = 20 * 1024 * 1024; // 20MB — generous for a markdown note
 const MAX_ENEX_FILE_BYTES = 100 * 1024 * 1024;
 const MAX_KEEP_ATTACHMENT_BYTES = 512 * 1024 * 1024;
+// Everything one import may store as attachments. Without it a small archive could name one
+// highly compressible 512 MiB entry from thousands of notes and fill the disk.
+const MAX_IMPORT_ATTACHMENT_TOTAL_BYTES = 2 * 1024 * 1024 * 1024;
 const ENEX_XML_PARSER = new XMLParser({
   ignoreAttributes: false,
   attributeNamePrefix: "@_",
@@ -3419,6 +3599,7 @@ export async function importTemplateArchive(
     entries,
     `${safeName}.zip`,
     `Community templates/${safeName}`,
+    false,
   );
 }
 
@@ -3466,12 +3647,22 @@ function findKeepArchiveEntry(
   return null;
 }
 
+// `attachmentsAllowed` is false for template archives, which come from the network and never
+// get to store attachments.
 async function importZipEntries(
   vault: Vault,
   entries: ReturnType<AdmZip["getEntries"]>,
   archiveName: string,
   targetFolder: string,
+  attachmentsAllowed = true,
 ): Promise<ImportResult> {
+  // Each archive entry is stored once however many notes name it, and what the whole import
+  // stores is capped. A failure is remembered too, so it is reported the same way each time.
+  const storedAttachments = new Map<
+    (typeof entries)[number],
+    Promise<AttachmentMeta>
+  >();
+  let storedAttachmentBytes = 0;
   const imported: NoteMeta[] = [];
   const importedDatabases: DatabaseMeta[] = [];
   const skipped: string[] = [];
@@ -3528,16 +3719,31 @@ async function importZipEntries(
               title,
               targetFolder,
               async (filePath, name, mimeType) => {
+                if (!attachmentsAllowed) {
+                  throw new Error("attachments are not imported from template archives");
+                }
                 const attachmentEntry = findKeepArchiveEntry(entries, relPath, filePath);
                 if (!attachmentEntry) return null;
-                if (attachmentEntry.header.size > MAX_KEEP_ATTACHMENT_BYTES) {
-                  throw new Error("attachment exceeds the 512 MiB size limit");
-                }
-                const data = attachmentEntry.getData();
-                if (data.length > MAX_KEEP_ATTACHMENT_BYTES) {
-                  throw new Error("attachment exceeds the 512 MiB size limit");
-                }
-                return addAttachment(vault, name, mimeType, data);
+                const existing = storedAttachments.get(attachmentEntry);
+                if (existing) return existing;
+                const stored = (async () => {
+                  const size = attachmentEntry.header.size;
+                  if (size > MAX_KEEP_ATTACHMENT_BYTES) {
+                    throw new Error("attachment exceeds the 512 MiB size limit");
+                  }
+                  if (storedAttachmentBytes + size > MAX_IMPORT_ATTACHMENT_TOTAL_BYTES) {
+                    throw new Error("this import has reached its attachment size limit (2 GiB)");
+                  }
+                  const data = attachmentEntry.getData();
+                  if (data.length > MAX_KEEP_ATTACHMENT_BYTES) {
+                    throw new Error("attachment exceeds the 512 MiB size limit");
+                  }
+                  const meta = await addAttachment(vault, name, mimeType, data);
+                  storedAttachmentBytes += data.length;
+                  return meta;
+                })();
+                storedAttachments.set(attachmentEntry, stored);
+                return stored;
               },
               skipped,
               entry.entryName,

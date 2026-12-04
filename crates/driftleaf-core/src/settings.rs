@@ -44,6 +44,11 @@ fn validate_custom_css(css: &str) -> Result<(), String> {
     let mut chars = css.chars().peekable();
     while let Some(character) = chars.next() {
         if let Some(delimiter) = quote {
+            // CSS ends a string at an unescaped newline, so the browser would read
+            // what follows as code the checks below never see.
+            if matches!(character, '\n' | '\r' | '\u{c}') {
+                return Err("Custom CSS contains an unfinished string".into());
+            }
             if character == delimiter {
                 quote = None;
             }
@@ -218,6 +223,19 @@ mod tests {
         assert!(validate_custom_css(".app { background: url (https://example.test/x); }").is_err());
         assert!(validate_custom_css("/*safe*/.app { background: image-set ('x' 1x); }").is_err());
         assert!(validate_custom_css(r#".app { background: u\72l(https://example.test/x); }"#).is_err());
+    }
+
+    #[test]
+    fn custom_css_rejects_a_string_that_runs_past_a_newline() {
+        // A browser ends a string at a raw newline, so the url() below is real CSS even
+        // though a quote-matching scan sees it inside a string.
+        for newline in ["\n", "\r", "\u{c}"] {
+            let css = format!(
+                "a{{content:\"{n}}}{n}.app{{background:url(https://example.test/x)}}{n}b{{content:\"{n}}}",
+                n = newline
+            );
+            assert!(validate_custom_css(&css).is_err());
+        }
     }
 
     #[test]

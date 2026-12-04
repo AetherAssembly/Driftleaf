@@ -73,6 +73,7 @@ pub fn create_branch(root: &Path, passphrase: &str, template_id: &str) -> Result
     let mut branch = Branch {
         root: root.canonicalize().map_err(|e| e.to_string())?,
         key,
+        manifest_batch: Default::default(),
         manifest: json!({
             "notes": [], "folders": [], "databases": [], "extensions": [],
             "canvasItems": [], "canvases": [{ "id": canvas_id.clone(), "name": "Workspace", "items": [] }],

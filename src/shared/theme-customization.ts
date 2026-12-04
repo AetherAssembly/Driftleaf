@@ -6,6 +6,11 @@ function stripCssCommentsAndStrings(css: string): string {
   for (let index = 0; index < css.length; index += 1) {
     const character = css[index];
     if (quote) {
+      // CSS ends a string at an unescaped newline, so the browser would read
+      // what follows as code the checks below never see.
+      if (character === "\n" || character === "\r" || character === "\f") {
+        throw new Error("Custom CSS contains an unfinished string");
+      }
       if (character === quote) quote = null;
       result += " ";
     } else if (character === "'" || character === '"') {

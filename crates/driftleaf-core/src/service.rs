@@ -9,6 +9,7 @@
 //! It is synchronous and takes `&mut self`: the caller holds it behind one mutex, which is
 //! what serializes commands. A lock therefore cannot overtake a write that is in progress,
 //! and a command issued after a lock sees no session.
+use crate::attachments::{AttachmentUpload, ATTACHMENT_CHUNK_BYTES};
 use crate::backup::{create_vault_backup, verify_vault_backup};
 use crate::create::{create_branch, list_extension_samples};
 use crate::locking::BranchLock;
@@ -19,15 +20,23 @@ use crate::settings::SettingsStore;
 use crate::{random_hex, random_uuid_v4};
 use base64::Engine;
 use serde_json::{json, Value};
-use std::{collections::HashMap, fs, path::{Path, PathBuf}};
+use std::{collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}};
 
 const ATTACHMENT_MAX_BYTES: usize = 512 * 1024 * 1024;
+// `attachments.read` hands the whole decrypted file to the renderer as one base64 string,
+// which is only sensible for something the renderer will show (an inline image). A larger
+// file is saved to disk instead, which streams.
+const ATTACHMENT_READ_MAX_BYTES: u64 = 64 * 1024 * 1024;
+// Uploads a renderer may have open at once; each holds at most one chunk in memory.
+const MAX_OPEN_UPLOADS: usize = 4;
 const NO_BRANCH: &str = "No branch is unlocked";
 
 struct Session {
     branch: Branch,
     index: SearchIndex,
     _lock: BranchLock,
+    // Large attachments being received piece by piece, by upload id (attachments.beginUpload).
+    uploads: HashMap<String, AttachmentUpload>,
 }
 
 pub struct Service {
@@ -93,13 +102,29 @@ fn friendly(error: String) -> String {
     }
 }
 
-fn write_copy(destination: &Path, data: &[u8]) -> Result<(), String> {
+// Writes a decrypted copy by streaming it into a temporary file beside `destination` and
+// renaming that into place, so the destination is either complete or untouched.
+fn write_copy(
+    destination: &Path,
+    fill: impl FnOnce(&mut dyn std::io::Write) -> Result<(), String>,
+) -> Result<(), String> {
+    use std::io::Write;
     let temporary = PathBuf::from(format!("{}.tmp-{}", destination.display(), random_hex(16)));
-    let result = fs::write(&temporary, data).and_then(|()| fs::rename(&temporary, destination));
+    let result = (|| -> Result<(), String> {
+        let mut file = fs::File::create(&temporary).map_err(|e| e.to_string())?;
+        {
+            let mut buffered = std::io::BufWriter::new(&mut file);
+            fill(&mut buffered)?;
+            buffered.flush().map_err(|e| e.to_string())?;
+        }
+        file.sync_all().map_err(|e| e.to_string())?;
+        drop(file);
+        fs::rename(&temporary, destination).map_err(|e| e.to_string())
+    })();
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
-    result.map_err(|e| e.to_string())
+    result
 }
 
 fn note_meta<'a>(branch: &'a Branch, id: &str) -> Option<&'a Value> {
@@ -218,6 +243,13 @@ impl Service {
     /// Drops the session: the key is zeroized as the branch is dropped, the in-memory index
     /// is closed, the writer lock is released, and every extension window loses its access.
     pub fn lock(&mut self) {
+        // An upload that was never finished is only unreferenced ciphertext; remove it now
+        // rather than leave it for the health check to report.
+        if let Some(session) = self.session.as_ref() {
+            for upload in session.uploads.values() {
+                session.branch.abort_attachment_upload(upload);
+            }
+        }
         self.session = None;
         self.extension_contexts.clear();
     }
@@ -246,7 +278,7 @@ impl Service {
         let index = SearchIndex::open()?;
         index.build_from_branch(&branch)?;
         self.extension_contexts.clear();
-        self.session = Some(Session { branch, index, _lock: lock });
+        self.session = Some(Session { branch, index, _lock: lock, uploads: HashMap::new() });
         self.generation += 1;
         Ok(result)
     }
@@ -521,8 +553,59 @@ impl Service {
                     .map_err(|_| "Invalid attachment data".to_string())?;
                 branch.add_attachment(name, mime, &bytes)
             }
+            "attachments.meta" => self.branch()?.attachment_meta(text(args, 0)?),
+            "attachments.beginUpload" => {
+                let (name, mime) = (text(args, 0)?, text(args, 1)?);
+                let size = args.get(2).and_then(Value::as_u64).ok_or("Invalid attachment size")?;
+                let session = self.session_mut()?;
+                if session.uploads.len() >= MAX_OPEN_UPLOADS {
+                    return Err("Too many attachments are being added at once".into());
+                }
+                let upload = session.branch.begin_attachment_upload(name, mime, size)?;
+                let upload_id = random_uuid_v4();
+                session.uploads.insert(upload_id.clone(), upload);
+                Ok(json!({ "uploadId": upload_id }))
+            }
+            "attachments.appendUpload" => {
+                let (upload_id, data) = (text(args, 0)?, text(args, 1)?);
+                // One piece is a chunk or so; refuse a larger one before decoding it.
+                if data.len() > (2 * ATTACHMENT_CHUNK_BYTES).div_ceil(3) * 4 + 4 {
+                    return Err("That piece of the attachment is too large".into());
+                }
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(data)
+                    .map_err(|_| "Invalid attachment data".to_string())?;
+                let session = self.session_mut()?;
+                let upload = session.uploads.get_mut(upload_id).ok_or("This upload is no longer open")?;
+                if let Err(error) = session.branch.append_attachment_upload(upload, &bytes) {
+                    // A failed piece cannot be retried (chunks must be written in order),
+                    // so the upload ends here and its chunks go.
+                    if let Some(upload) = session.uploads.remove(upload_id) {
+                        session.branch.abort_attachment_upload(&upload);
+                    }
+                    return Err(error);
+                }
+                Ok(Value::Null)
+            }
+            "attachments.finishUpload" => {
+                let session = self.session_mut()?;
+                let upload = session.uploads.remove(text(args, 0)?).ok_or("This upload is no longer open")?;
+                session.branch.finish_attachment_upload(upload)
+            }
+            "attachments.abortUpload" => {
+                let session = self.session_mut()?;
+                if let Some(upload) = session.uploads.remove(text(args, 0)?) {
+                    session.branch.abort_attachment_upload(&upload);
+                }
+                Ok(Value::Null)
+            }
             "attachments.read" => {
-                let (meta, data) = self.branch()?.read_attachment(text(args, 0)?)?;
+                let id = text(args, 0)?;
+                let size = self.branch()?.attachment_meta(id)?["size"].as_u64().unwrap_or(0);
+                if size > ATTACHMENT_READ_MAX_BYTES {
+                    return Err("This attachment is too large to open here. Save a copy instead.".into());
+                }
+                let (meta, data) = self.branch()?.read_attachment(id)?;
                 Ok(json!({ "meta": meta, "dataBase64": base64::engine::general_purpose::STANDARD.encode(data) }))
             }
             "attachments.list" => Ok(self.branch()?.list_attachments()),
@@ -540,13 +623,32 @@ impl Service {
                 let removed = self.branch_mut()?.remove_unused_attachments(crate::mutation::now_ms())?;
                 Ok(json!({ "count": removed["removed"], "bytes": removed["bytes"] }))
             }
+            "attachments.orphans" => {
+                let session = self.session()?;
+                let in_progress: HashSet<String> =
+                    session.uploads.values().map(|upload| upload.id().to_string()).collect();
+                let orphans =
+                    session.branch.find_orphan_attachment_data(crate::mutation::now_ms(), &in_progress);
+                let bytes: u64 = orphans.iter().map(|(_, size)| size).sum();
+                Ok(json!({ "count": orphans.len(), "bytes": bytes }))
+            }
+            "attachments.removeOrphans" => {
+                let session = self.session()?;
+                let in_progress: HashSet<String> =
+                    session.uploads.values().map(|upload| upload.id().to_string()).collect();
+                let removed = session
+                    .branch
+                    .remove_orphan_attachment_data(crate::mutation::now_ms(), &in_progress)?;
+                Ok(json!({ "count": removed["removed"], "bytes": removed["bytes"] }))
+            }
             "attachments.trustedSaveCopy" => {
                 let destination = Path::new(text(args, 1)?);
                 if !destination.is_absolute() {
                     return Err("Invalid save destination".into());
                 }
-                let (_, data) = self.branch()?.read_attachment(text(args, 0)?)?;
-                write_copy(destination, &data)?;
+                let branch = self.branch()?;
+                let id = text(args, 0)?;
+                write_copy(destination, |file| branch.write_attachment_to(id, file).map(|_| ()))?;
                 Ok(json!(true))
             }
 
@@ -726,5 +828,114 @@ fn display_server() -> &'static str {
         "X11"
     } else {
         "Not detected"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::Engine;
+
+    fn b64(bytes: &[u8]) -> Value {
+        json!(base64::engine::general_purpose::STANDARD.encode(bytes))
+    }
+
+    fn open_service() -> (Service, PathBuf, PathBuf) {
+        let base = std::env::temp_dir().join(format!("driftleaf-service-{}", random_hex(8)));
+        let settings = base.join("settings");
+        let branch = base.join("branch");
+        let mut service = Service::new(settings, "test");
+        service
+            .call("vault.create", &[json!(branch.to_string_lossy()), json!("pass"), json!("blank")])
+            .unwrap();
+        (service, branch, base)
+    }
+
+    #[test]
+    fn a_large_attachment_is_uploaded_in_pieces_read_in_meta_and_saved_by_streaming() {
+        let (mut service, _branch, base) = open_service();
+        let size = 2 * ATTACHMENT_CHUNK_BYTES + 5;
+        let data: Vec<u8> = (0..size).map(|index| (index % 249) as u8).collect();
+
+        let begun = service
+            .call("attachments.beginUpload", &[json!("big.bin"), json!("application/octet-stream"), json!(size)])
+            .unwrap();
+        let upload_id = begun["uploadId"].as_str().unwrap().to_string();
+        for piece in data.chunks(ATTACHMENT_CHUNK_BYTES) {
+            service.call("attachments.appendUpload", &[json!(upload_id), b64(piece)]).unwrap();
+        }
+        let meta = service.call("attachments.finishUpload", &[json!(upload_id)]).unwrap();
+        let id = meta["id"].as_str().unwrap().to_string();
+        assert_eq!(meta["size"], json!(size));
+        assert_eq!(service.call("attachments.meta", &[json!(id)]).unwrap(), meta);
+        // The upload is closed once finished.
+        assert!(service.call("attachments.appendUpload", &[json!(upload_id), b64(b"x")]).is_err());
+
+        // Saved by streaming, byte for byte.
+        let destination = base.join("saved.bin");
+        service
+            .call("attachments.trustedSaveCopy", &[json!(id), json!(destination.to_string_lossy())])
+            .unwrap();
+        assert_eq!(fs::read(&destination).unwrap(), data);
+        assert!(fs::read_dir(&base).unwrap().flatten().all(|entry| !entry.file_name().to_string_lossy().contains(".tmp-")));
+        fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn uploads_are_bounded_aborted_on_failure_and_removed_on_lock() {
+        let (mut service, branch, base) = open_service();
+        let size = ATTACHMENT_CHUNK_BYTES + 10;
+        let begin = |service: &mut Service| {
+            service
+                .call("attachments.beginUpload", &[json!("a"), json!("text/plain"), json!(size)])
+                .map(|value| value["uploadId"].as_str().unwrap().to_string())
+        };
+        let chunk_directories = |branch: &Path| {
+            fs::read_dir(branch.join(".driftleaf").join("attachments"))
+                .map(|entries| entries.count())
+                .unwrap_or(0)
+        };
+
+        // At most MAX_OPEN_UPLOADS at once.
+        let open: Vec<String> = (0..MAX_OPEN_UPLOADS).map(|_| begin(&mut service).unwrap()).collect();
+        assert!(begin(&mut service).is_err());
+        assert_eq!(chunk_directories(&branch), MAX_OPEN_UPLOADS);
+
+        // Too much data ends that upload and removes its chunks.
+        let too_much = vec![0u8; size + 1];
+        assert!(service.call("attachments.appendUpload", &[json!(open[0]), b64(&too_much[..ATTACHMENT_CHUNK_BYTES])]).is_ok());
+        assert!(service.call("attachments.appendUpload", &[json!(open[0]), b64(&too_much[..20])]).is_err());
+        assert!(service.call("attachments.finishUpload", &[json!(open[0])]).is_err());
+        assert_eq!(chunk_directories(&branch), MAX_OPEN_UPLOADS - 1);
+
+        // An explicit abort, and then locking, leave nothing behind.
+        service.call("attachments.abortUpload", &[json!(open[1])]).unwrap();
+        assert_eq!(chunk_directories(&branch), MAX_OPEN_UPLOADS - 2);
+        service.call("vault.lock", &[]).unwrap();
+        assert_eq!(chunk_directories(&branch), 0);
+        fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn attachments_too_large_to_show_are_not_read_into_the_renderer() {
+        let (mut service, _branch, base) = open_service();
+        let size = ATTACHMENT_READ_MAX_BYTES as usize + 1;
+        let upload_id = service
+            .call("attachments.beginUpload", &[json!("huge.bin"), json!("application/octet-stream"), json!(size)])
+            .unwrap()["uploadId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let piece = vec![3u8; ATTACHMENT_CHUNK_BYTES];
+        let mut sent = 0;
+        while sent < size {
+            let end = (sent + ATTACHMENT_CHUNK_BYTES).min(size);
+            service.call("attachments.appendUpload", &[json!(upload_id), b64(&piece[..end - sent])]).unwrap();
+            sent = end;
+        }
+        let id = service.call("attachments.finishUpload", &[json!(upload_id)]).unwrap()["id"].as_str().unwrap().to_string();
+        let error = service.call("attachments.read", &[json!(id)]).unwrap_err();
+        assert!(error.contains("Save a copy instead"), "{error}");
+        fs::remove_dir_all(&base).ok();
     }
 }

@@ -210,7 +210,9 @@ fn zip_directory(directory: &Path, top: &str, zip_path: &Path) -> Result<(), Str
             writer.add_directory(name, options).map_err(|e| e.to_string())?;
         } else {
             writer.start_file(name, options).map_err(|e| e.to_string())?;
-            writer.write_all(&fs::read(&path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            // Copied from the file rather than read into memory first.
+            let mut source = fs::File::open(&path).map_err(|e| e.to_string())?;
+            std::io::copy(&mut source, &mut writer).map_err(|e| e.to_string())?;
         }
     }
     let file = writer.finish().map_err(|e| e.to_string())?;
@@ -294,7 +296,6 @@ impl Branch {
             let id = meta["id"].as_str().unwrap_or("");
             let name = meta["name"].as_str().unwrap_or("");
             let exported = (|| -> Result<String, String> {
-                let (_, data) = self.read_attachment(id)?;
                 let (stem, extension) = split_extension(name);
                 // An extension that would clean down to nothing (".", ". ") is dropped;
                 // otherwise it is used as recorded.
@@ -304,7 +305,25 @@ impl Branch {
                     ""
                 };
                 let file_name = names.claim("attachments", &safe_segment(stem, "attachment"), kept_extension);
-                write_new_file(&work_path.join("attachments").join(&file_name), &data)?;
+                // Streamed to the staging file a chunk at a time, so a 512 MB attachment is
+                // never held whole. A half-written file from a failed attachment is removed;
+                // the export carries on without it and lists it as skipped.
+                let target = work_path.join("attachments").join(&file_name);
+                let mut file = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&target)
+                    .map_err(|e| e.to_string())?;
+                let mut buffered = std::io::BufWriter::new(&mut file);
+                let streamed = self
+                    .write_attachment_to(id, &mut buffered)
+                    .and_then(|_| buffered.flush().map_err(|e| e.to_string()));
+                drop(buffered);
+                if let Err(reason) = streamed {
+                    drop(file);
+                    let _ = fs::remove_file(&target);
+                    return Err(reason);
+                }
                 Ok(file_name)
             })();
             match exported {

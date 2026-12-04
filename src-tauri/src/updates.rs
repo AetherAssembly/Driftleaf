@@ -327,8 +327,12 @@ pub async fn update_open_download(
         .and_then(|value| value.as_str())
         .map(|value| value.to_string())
         .ok_or_else(|| "No downloadable release is available. Check for updates first.".to_string())?;
+    let parsed = tauri::Url::parse(&url).map_err(|_| "The download link is not valid.".to_string())?;
+    if !crate::is_safe_external_url(&parsed) {
+        return Err("The download link is not a web address.".into());
+    }
     app.opener()
-        .open_url(url, None::<&str>)
+        .open_url(parsed.as_str(), None::<&str>)
         .map_err(|e| e.to_string())
 }
 

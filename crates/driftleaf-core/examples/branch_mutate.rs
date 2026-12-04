@@ -156,7 +156,17 @@ fn main() -> Result<(), String> {
             }
             "deleteDatabaseRow" => branch.delete_database_row(str_field(&op, "id")?, str_field(&op, "rowId")?)?,
             "deleteDatabase" => branch.delete_database(str_field(&op, "id")?)?,
-            "updateCanvas" => branch.update_canvas(op["items"].clone())?,
+            "updateCanvas" => {
+                // The harness op carries only the items; they go on the active canvas.
+                let mut state = branch.read_canvas();
+                let active = state["activeCanvasId"].clone();
+                for canvas in state["canvases"].as_array_mut().into_iter().flatten() {
+                    if canvas["id"] == active {
+                        canvas["items"] = op["items"].clone();
+                    }
+                }
+                branch.update_canvas(state)?
+            }
             "installExtension" => {
                 let summary = branch.install_extension(str_field(&op, "name")?, str_field(&op, "source")?)?;
                 lists

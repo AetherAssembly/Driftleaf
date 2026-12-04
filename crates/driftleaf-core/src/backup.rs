@@ -401,23 +401,16 @@ fn inspect_vault_data(root: &Path, key: &Key, manifest: &Value) -> Value {
     let mut expected_attachment_files = std::collections::HashSet::new();
     for attachment in &attachment_metas {
         let id = attachment["id"].as_str().unwrap_or("");
-        let readable = if let Some(chunk_count) = attachment["chunkCount"].as_u64().filter(|count| *count > 0) {
-            expected_attachment_files.insert(format!("{id}.chunks"));
-            let chunk_size = attachment["chunkSize"].as_u64().unwrap_or(0);
-            valid_id(id) && chunk_size > 0 && (0..chunk_count).all(|index| {
-                fs::read(attachments_dir.join(format!("{id}.chunks")).join(format!("{index}.enc")))
-                    .ok()
-                    .and_then(|bytes| decrypt(&bytes, key).ok())
-                    .is_some()
-            })
-        } else {
-            expected_attachment_files.insert(format!("{id}.enc"));
-            valid_id(id)
-                && fs::read(attachments_dir.join(format!("{id}.enc")))
-                    .ok()
-                    .and_then(|bytes| decrypt(&bytes, key).ok())
-                    .is_some()
-        };
+        // The same reader the app uses, so a chunk that is missing, swapped, the wrong size or
+        // out of line with the manifest is reported here exactly as opening it would fail.
+        // Pieces are dropped as they are checked, so a 512 MB attachment is never held whole.
+        let chunked = attachment["chunkCount"].as_u64().is_some_and(|count| count > 0);
+        expected_attachment_files.insert(if chunked { format!("{id}.chunks") } else { format!("{id}.enc") });
+        let readable = crate::attachments::for_each_attachment_piece(root, key, attachment, |_| Ok(())).is_ok()
+            && (!chunked
+                || fs::read_dir(attachments_dir.join(format!("{id}.chunks")))
+                    .map(|entries| entries.flatten().count() as u64)
+                    .is_ok_and(|files| Some(files) == attachment["chunkCount"].as_u64()));
         if !readable {
             damaged_attachments += 1;
         }

@@ -26,11 +26,28 @@ use std::{
 };
 
 pub const DEFAULT_NOTE_HISTORY_LIMIT: usize = 10;
+/// Autosave writes a note about twice a second while typing. Without a minimum gap every
+/// one of those saved a version, and ten versions covered a few seconds. Now an edit is
+/// only kept as a version if the newest saved version is at least this old.
+pub const NOTE_HISTORY_MIN_INTERVAL_MS: u64 = 60_000;
 
 pub struct Branch {
     pub root: PathBuf,
     pub(crate) key: Key,
     pub manifest: Value,
+    pub(crate) manifest_batch: ManifestBatch,
+}
+
+/// How many manifest writes an import may defer before one is made anyway: a crash then
+/// loses the index entries of at most this many notes, whose files reconcile recovers.
+const MANIFEST_BATCH_FLUSH_EVERY: u32 = 50;
+
+/// While `active`, `write_manifest` only counts the write. A bulk import creates thousands
+/// of notes, and each one used to re-encrypt, write and fsync the whole manifest.
+#[derive(Default)]
+pub(crate) struct ManifestBatch {
+    active: std::sync::atomic::AtomicBool,
+    pending: std::sync::atomic::AtomicU32,
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -96,6 +113,7 @@ impl Branch {
             root,
             key,
             manifest,
+            manifest_batch: ManifestBatch::default(),
         })
     }
 
@@ -122,7 +140,38 @@ impl Branch {
         Ok(self.root.join(DRIFTLEAF_DIR).join("history").join(id))
     }
 
+    /// Saves the manifest, unless a batch is open and has deferred fewer than
+    /// MANIFEST_BATCH_FLUSH_EVERY writes. A deferred write is not lost: it is made when the
+    /// batch fills up or ends, and the in-memory manifest is what is written.
     pub(crate) fn write_manifest(&self) -> Result<(), String> {
+        use std::sync::atomic::Ordering;
+        if self.manifest_batch.active.load(Ordering::Relaxed) {
+            if self.manifest_batch.pending.fetch_add(1, Ordering::Relaxed) + 1 < MANIFEST_BATCH_FLUSH_EVERY {
+                return Ok(());
+            }
+            self.manifest_batch.pending.store(0, Ordering::Relaxed);
+        }
+        self.write_manifest_now()
+    }
+
+    /// Opens a batch (see `write_manifest`). Pair it with `end_manifest_batch`.
+    pub(crate) fn begin_manifest_batch(&self) {
+        use std::sync::atomic::Ordering;
+        self.manifest_batch.pending.store(0, Ordering::Relaxed);
+        self.manifest_batch.active.store(true, Ordering::Relaxed);
+    }
+
+    /// Closes the batch and writes whatever it deferred.
+    pub(crate) fn end_manifest_batch(&self) -> Result<(), String> {
+        use std::sync::atomic::Ordering;
+        self.manifest_batch.active.store(false, Ordering::Relaxed);
+        if self.manifest_batch.pending.swap(0, Ordering::Relaxed) > 0 {
+            return self.write_manifest_now();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn write_manifest_now(&self) -> Result<(), String> {
         let path = self.root.join(DRIFTLEAF_DIR).join("manifest.enc");
         let data = serde_json::to_vec(&self.manifest).map_err(|e| e.to_string())?;
         write_file_atomic(&path, &encrypt(&data, &self.key)?)
@@ -176,6 +225,19 @@ impl Branch {
         content: &str,
         history_limit: usize,
     ) -> Result<(), String> {
+        self.write_note_versioned(id, content, history_limit, NOTE_HISTORY_MIN_INTERVAL_MS)
+    }
+
+    /// `min_snapshot_interval_ms`: the previous content is kept as a version only if the
+    /// newest saved version is at least this old (0: always). Restoring a version passes 0,
+    /// so what the note held just before is never lost to the gap.
+    pub fn write_note_versioned(
+        &mut self,
+        id: &str,
+        content: &str,
+        history_limit: usize,
+        min_snapshot_interval_ms: u64,
+    ) -> Result<(), String> {
         if !self.notes().iter().any(|n| n["id"] == id) {
             return Err(format!("Note not found: {id}"));
         }
@@ -187,10 +249,14 @@ impl Branch {
                     if !old_content.is_empty() && old_content.as_slice() != content.as_bytes() {
                         let latest = self.list_note_versions(id)?;
                         let latest_at = latest[0]["createdAt"].as_u64().unwrap_or(0);
-                        let created_at = now_ms().max(latest_at.saturating_add(1));
-                        fs::create_dir_all(&history_dir).map_err(|e| e.to_string())?;
-                        let version = history_dir.join(format!("{created_at}-{}.enc", random_uuid_v4()));
-                        write_file_atomic(&version, &previous)?;
+                        let now = now_ms();
+                        let recent = latest_at != 0 && now.saturating_sub(latest_at) < min_snapshot_interval_ms;
+                        if !recent {
+                            let created_at = now.max(latest_at.saturating_add(1));
+                            fs::create_dir_all(&history_dir).map_err(|e| e.to_string())?;
+                            let version = history_dir.join(format!("{created_at}-{}.enc", random_uuid_v4()));
+                            write_file_atomic(&version, &previous)?;
+                        }
                     }
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -272,7 +338,7 @@ impl Branch {
         let bytes = fs::read(self.note_history_path(id)?.join(version_id)).map_err(|e| e.to_string())?;
         let content = String::from_utf8(decrypt(&bytes, &self.key)?.to_vec())
             .map_err(|_| "Note version is not valid UTF-8".to_string())?;
-        self.write_note_with_history(id, &content, history_limit)?;
+        self.write_note_versioned(id, &content, history_limit, 0)?;
         Ok(content)
     }
 
@@ -1139,11 +1205,13 @@ fn validate_canvas_state(state: &Value, notes: &[Value], databases: &[Value]) ->
             if !ids.insert(id) {
                 return Err("The canvas definitions are invalid".into());
             }
+            // js_trim and UTF-16 units, as everywhere else a name is checked, so the
+            // renderer, the Node reference and this crate agree on what is too long or equal.
             let name = canvas["name"].as_str().filter(|name| {
                 let name = js_trim(name);
-                !name.is_empty() && name.chars().count() <= 80
+                !name.is_empty() && name.encode_utf16().count() <= 80
             }).ok_or("The canvas definitions are invalid")?;
-            let normalized = name.trim().to_lowercase();
+            let normalized = js_trim(name).to_lowercase();
             if !names.insert(normalized) {
                 return Err("The canvas definitions are invalid".into());
             }
@@ -1275,33 +1343,26 @@ impl Branch {
         Ok(personalization)
     }
 
+    /// `parse_manifest` guarantees at least one canvas and a valid active one, so this is
+    /// just the stored state.
     pub fn read_canvas(&self) -> Value {
-        if self.manifest["canvases"].as_array().map(Vec::is_empty).unwrap_or(true) {
-            let id = crate::random_uuid_v4();
-            return json!({
-                "canvases": [{ "id": id, "name": "Workspace", "items": self.manifest["canvasItems"].clone() }],
-                "activeCanvasId": id,
-            });
-        }
         json!({
             "canvases": self.manifest["canvases"],
             "activeCanvasId": self.manifest["activeCanvasId"],
         })
     }
 
-    pub fn update_canvas(&mut self, state: Value) -> Result<(), String> {
-        let state = if state.is_array() {
-            let id = crate::random_uuid_v4();
-            json!({
-                "canvases": [{ "id": id, "name": "Workspace", "items": state }],
-                "activeCanvasId": id,
-            })
-        } else {
-            state
-        };
+    /// Replaces every canvas. `state` is `{ canvases: [{ id, name, items }], activeCanvasId }`;
+    /// there is no shorter form, because a bare list of items would have to invent a canvas
+    /// and with it throw away the user's others.
+    pub fn update_canvas(&mut self, mut state: Value) -> Result<(), String> {
         let notes = self.manifest["notes"].as_array().cloned().unwrap_or_default();
         let databases = self.databases().to_vec();
         validate_canvas_state(&state, &notes, &databases)?;
+        for canvas in state["canvases"].as_array_mut().into_iter().flatten() {
+            let name = js_trim(canvas["name"].as_str().unwrap_or_default()).to_string();
+            canvas["name"] = json!(name);
+        }
         let previous = self.manifest["canvasItems"].clone();
         let previous_canvases = self.manifest["canvases"].clone();
         let previous_active = self.manifest["activeCanvasId"].clone();
@@ -1815,6 +1876,52 @@ mod validation_tests {
         assert!(validate_canvas_items(&[wrong_target], &notes, &databases).is_err());
 
         assert!(validate_canvas_items(&[good.clone(), good], &notes, &databases).is_err());
+    }
+
+    #[test]
+    fn canvas_names_are_trimmed_and_measured_in_utf16_units_like_the_renderer() {
+        let canvas = |id: &str, name: &str| json!({ "id": id, "name": name, "items": [] });
+        let state = |canvases: Vec<Value>| {
+            let active = canvases[0]["id"].clone();
+            json!({ "canvases": canvases, "activeCanvasId": active })
+        };
+        let (one, two) = ("11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222");
+        // 40 astral characters are 40 chars but 80 UTF-16 units: allowed. One more is not.
+        let eighty_units = "😀".repeat(40);
+        assert!(validate_canvas_state(&state(vec![canvas(one, &eighty_units)]), &[], &[]).is_ok());
+        let too_long = "😀".repeat(41);
+        assert!(validate_canvas_state(&state(vec![canvas(one, &too_long)]), &[], &[]).is_err());
+        // Names equal after trimming and lower-casing are one name.
+        assert!(validate_canvas_state(&state(vec![canvas(one, " Plans "), canvas(two, "plans")]), &[], &[]).is_err());
+        // U+0085 is not whitespace to JavaScript, so it does not make a blank name.
+        assert!(validate_canvas_state(&state(vec![canvas(one, "\u{85}")]), &[], &[]).is_ok());
+    }
+
+    #[test]
+    fn update_canvas_takes_a_full_state_and_stores_trimmed_names() {
+        let root = std::env::temp_dir().join(format!("driftleaf-canvas-unit-{}", crate::random_hex(8)));
+        let mut branch = crate::test_support::legacy_key_branch(&root);
+        let original = branch.read_canvas();
+        let original_id = original["canvases"][0]["id"].as_str().unwrap().to_string();
+
+        // The old shorthand, a bare list of items, would have replaced every canvas.
+        assert!(branch.update_canvas(json!([])).is_err());
+        assert_eq!(branch.read_canvas(), original);
+
+        let other = "55555555-5555-5555-5555-555555555555";
+        branch
+            .update_canvas(json!({
+                "canvases": [
+                    { "id": original_id, "name": "Workspace", "items": [] },
+                    { "id": other, "name": "  Ideas  ", "items": [] },
+                ],
+                "activeCanvasId": other,
+            }))
+            .unwrap();
+        let reopened = crate::mutation::Branch::open(&root, "").unwrap();
+        assert_eq!(reopened.read_canvas()["canvases"][1]["name"], "Ideas");
+        assert_eq!(reopened.read_canvas()["activeCanvasId"], other);
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

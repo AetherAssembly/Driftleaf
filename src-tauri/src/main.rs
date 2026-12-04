@@ -633,6 +633,18 @@ fn is_internal_navigation(url: &Url) -> bool {
         && url.port() == Some(5183)
 }
 
+/// Only web and mail links may be handed to the operating system. Notes can come from an
+/// import, so a `file:` or custom-protocol link must never reach the OS opener.
+pub(crate) fn is_safe_external_url(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https" | "mailto")
+}
+
+fn open_external(app: &tauri::AppHandle, url: &Url) {
+    if is_safe_external_url(url) {
+        let _ = app.opener().open_url(url.as_str(), None::<&str>);
+    }
+}
+
 fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
     let opener = app.clone();
     let opener2 = app.clone();
@@ -649,11 +661,11 @@ fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
             if is_internal_navigation(url) {
                 return true;
             }
-            let _ = opener.opener().open_url(url.as_str(), None::<&str>);
+            open_external(&opener, url);
             false
         })
         .on_new_window(move |url, _features| {
-            let _ = opener2.opener().open_url(url.as_str(), None::<&str>);
+            open_external(&opener2, &url);
             tauri::webview::NewWindowResponse::Deny
         })
         .build()?;
