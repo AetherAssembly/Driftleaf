@@ -1,10 +1,20 @@
 // Renderer-side handling of encrypted attachments: turning a pasted or picked File into an
 // attachment in the branch, and turning an `attachment:<id>` reference back into something
-// the editor can show. The bytes cross the bridge as base64 (see DriftleafApi.attachments).
+// the editor can show. The bytes cross the bridge as base64 (see DriftleafApi.attachments):
+// small files in one call, larger ones in 4 MiB pieces so no single message (or JS string)
+// gets near the engine's limits, and so only one piece is held in memory at a time.
 import type { AttachmentMeta } from "../../shared/ipc";
 
 // Keep in step with ATTACHMENT_MAX_BYTES in src/main/vault.ts.
 export const MAX_ATTACHMENT_BYTES = 512 * 1024 * 1024;
+
+// Files up to this size are sent in a single call; larger ones are uploaded in pieces of
+// this size. Matches the chunk size the backend encrypts with.
+const UPLOAD_PIECE_BYTES = 4 * 1024 * 1024;
+
+// An image bigger than this is shown as an attached file instead of inline: decoding it
+// would put tens of megabytes of plaintext into the renderer for a thumbnail-sized view.
+export const INLINE_PREVIEW_MAX_BYTES = 20 * 1024 * 1024;
 
 const ATTACHMENT_URL =
   /^attachment:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
@@ -65,8 +75,12 @@ export function loadAttachment(id: string): Promise<LoadedAttachment> {
   const cached = cache.get(key);
   if (cached) return cached;
   const loading = (async (): Promise<LoadedAttachment> => {
-    const { meta, dataBase64 } = await window.driftleaf.attachments.read(id);
-    if (!isInlineImage(meta.mimeType)) return { meta, imageUrl: null };
+    // Details first: a large or non-image file is never decrypted just to draw a label.
+    const meta = await window.driftleaf.attachments.meta(id);
+    if (!isInlineImage(meta.mimeType) || meta.size > INLINE_PREVIEW_MAX_BYTES) {
+      return { meta, imageUrl: null };
+    }
+    const { dataBase64 } = await window.driftleaf.attachments.read(id);
     const imageUrl = URL.createObjectURL(await base64ToBlob(dataBase64, meta.mimeType));
     objectUrls.add(imageUrl);
     return { meta, imageUrl };
@@ -97,11 +111,24 @@ export async function addAttachmentFromFile(file: File): Promise<AttachmentMeta>
   // Pasted screenshots arrive with a generic name or none at all.
   const extension = file.type.startsWith("image/") ? `.${file.type.slice(6).split("+")[0]}` : "";
   const name = file.name || `pasted-image${extension}`;
-  return window.driftleaf.attachments.add(
-    name,
-    file.type || "application/octet-stream",
-    await fileToBase64(file),
-  );
+  const mimeType = file.type || "application/octet-stream";
+  const api = window.driftleaf.attachments;
+  if (file.size <= UPLOAD_PIECE_BYTES) return api.add(name, mimeType, await fileToBase64(file));
+  const { uploadId } = await api.beginUpload(name, mimeType, file.size);
+  try {
+    for (let offset = 0; offset < file.size; offset += UPLOAD_PIECE_BYTES) {
+      await api.appendUpload(
+        uploadId,
+        await fileToBase64(file.slice(offset, offset + UPLOAD_PIECE_BYTES)),
+      );
+    }
+    return await api.finishUpload(uploadId);
+  } catch (error) {
+    // The backend drops an upload that fails a piece; this covers every other way out
+    // (a file that changed on disk, a read error) and is harmless if it is already gone.
+    await api.abortUpload(uploadId).catch(() => {});
+    throw error;
+  }
 }
 
 // The Markdown that refers to an attachment: an image for anything shown inline, a plain

@@ -1,6 +1,7 @@
 import { draftWrites } from "../lib/draft-writes";
 import { useEffect, useState } from "react";
 import { Button, Input, Modal } from "@aetherAssembly/ui";
+import { useDialogs } from "./useDialogs";
 import type {
   AppDiagnostics,
   AppSettings,
@@ -91,12 +92,17 @@ export function VaultToolsModal({
   const [exportResult, setExportResult] = useState<PlaintextExportResult | null>(null);
   const [unusedAttachments, setUnusedAttachments] = useState<UnusedAttachments | null>(null);
   const [attachmentStatus, setAttachmentStatus] = useState<string | null>(null);
+  const [orphanData, setOrphanData] = useState<UnusedAttachments | null>(null);
+  const [orphanStatus, setOrphanStatus] = useState<string | null>(null);
+  const { dialogs, confirm } = useDialogs();
 
   useEffect(() => {
     if (!open) return;
     setExportResult(null);
     setAttachmentStatus(null);
     setUnusedAttachments(null);
+    setOrphanData(null);
+    setOrphanStatus(null);
     // Unsaved edits may be the only place a just-pasted attachment is referenced, so they
     // are written before anything is counted as unused.
     void draftWrites
@@ -104,6 +110,10 @@ export function VaultToolsModal({
       .then(() => window.driftleaf.attachments.unused())
       .then(setUnusedAttachments)
       .catch(() => setUnusedAttachments(null));
+    void window.driftleaf.attachments
+      .orphans()
+      .then(setOrphanData)
+      .catch(() => setOrphanData(null));
   }, [open]);
 
   async function exportPlaintext() {
@@ -115,6 +125,41 @@ export function VaultToolsModal({
       setExportResult(await window.driftleaf.vault.exportPlaintext());
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not export the branch");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeOrphanData() {
+    // Counted again just now: the number on screen may be old, and an upload or a repair can
+    // have changed it. The person confirms exactly what will be deleted.
+    setError(null);
+    setOrphanStatus(null);
+    let preview: UnusedAttachments;
+    try {
+      preview = await window.driftleaf.attachments.orphans();
+      setOrphanData(preview);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not check for orphaned data");
+      return;
+    }
+    if (preview.count === 0) return;
+    const confirmed = await confirm({
+      title: "Delete orphaned attachment data",
+      message: `Permanently delete ${preview.count} encrypted attachment file(s) (${formatBytes(preview.bytes)}) that this branch no longer lists? This cannot be undone. If you recently recovered or repaired this branch, run the health check and check a backup first: these files may be attachments that were dropped from the list.`,
+      confirmLabel: "Delete permanently",
+      danger: true,
+    });
+    if (!confirmed) return;
+    setBusy(true);
+    try {
+      const removed = await window.driftleaf.attachments.removeOrphans();
+      setOrphanStatus(
+        `Deleted ${removed.count} orphaned file(s), freeing ${formatBytes(removed.bytes)}.`,
+      );
+      setOrphanData(await window.driftleaf.attachments.orphans());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not delete orphaned data");
     } finally {
       setBusy(false);
     }
@@ -221,193 +266,223 @@ export function VaultToolsModal({
   }
 
   return (
-    <Modal open={open} onClose={onClose} title="Diagnostics & Branch Health">
-      <div className="tools-modal">
-        <section className="settings__panel tools-modal__section">
-          <span className="settings__eyebrow">RECOVERY</span>
-          <h2>Create a backup</h2>
-          <p className="settings__about">
-            Copy the open branch, including its hidden encrypted database files, into a new dated
-            folder. Existing backups are never overwritten. Choose a destination outside the branch.
-          </p>
-          <Button
-            variant="secondary"
-            size="sm"
-            loading={busy}
-            disabled={busy}
-            onClick={() => void createBackup()}
-          >
-            Create backup…
-          </Button>
-          {createdBackupPath && (
-            <p className="settings__about" role="status">
-              Backup created at <span className="unlock-screen__path">{createdBackupPath}</span>
+    <>
+      <Modal open={open} onClose={onClose} title="Diagnostics & Branch Health">
+        <div className="tools-modal">
+          <section className="settings__panel tools-modal__section">
+            <span className="settings__eyebrow">RECOVERY</span>
+            <h2>Create a backup</h2>
+            <p className="settings__about">
+              Copy the open branch, including its hidden encrypted database files, into a new dated
+              folder. Existing backups are never overwritten. Choose a destination outside the branch.
             </p>
-          )}
-        </section>
-
-        <section className="settings__panel tools-modal__section">
-          <span className="settings__eyebrow">PORTABILITY</span>
-          <h2>Export as plain files</h2>
-          <p className="settings__about">
-            Writes every note as a Markdown file in its folder, every database as CSV and JSON,
-            and every attachment as an ordinary file, packed into one .zip named after this branch
-            and the date, in a folder you choose.{" "}
-            <strong>The export is not encrypted.</strong> Anyone who can read that file can read
-            your notes, so put it somewhere you trust and delete it when you are done. Items in
-            Trash are not exported.
-          </p>
-          <Button
-            variant="secondary"
-            size="sm"
-            loading={busy}
-            disabled={busy}
-            onClick={() => void exportPlaintext()}
-          >
-            Export unencrypted copy…
-          </Button>
-          {exportResult && (
-            <div className="settings__about" role="status">
-              <p>
-                Exported {exportResult.notes} note(s), {exportResult.databases} database(s), and{" "}
-                {exportResult.attachments} attachment(s) to{" "}
-                <span className="unlock-screen__path">{exportResult.path}</span>
-              </p>
-              {exportResult.skipped.length > 0 && (
-                <p className="tools-modal__check--error">
-                  Could not export: {exportResult.skipped.join("; ")}
-                </p>
-              )}
-            </div>
-          )}
-        </section>
-
-        <section className="settings__panel tools-modal__section">
-          <span className="settings__eyebrow">STORAGE</span>
-          <h2>Unused attachments</h2>
-          <p className="settings__about">
-            Images and files stay in the branch after the note that used them is edited or
-            permanently deleted. This removes attachments that no note refers to, including notes
-            in Trash. Anything added in the last 24 hours is always kept.
-          </p>
-          <p className="settings__about" role="status">
-            {attachmentStatus ??
-              (unusedAttachments === null
-                ? "Checking…"
-                : unusedAttachments.count === 0
-                  ? "No unused attachments."
-                  : `${unusedAttachments.count} unused attachment(s), ${formatBytes(unusedAttachments.bytes)}.`)}
-          </p>
-          <Button
-            variant="secondary"
-            size="sm"
-            loading={busy}
-            disabled={busy || !unusedAttachments || unusedAttachments.count === 0}
-            onClick={() => void removeUnusedAttachments()}
-          >
-            Remove unused attachments
-          </Button>
-          <Button variant="ghost" size="sm" onClick={onOpenAttachments}>
-            Manage attachments…
-          </Button>
-        </section>
-
-        <section className="settings__panel tools-modal__section">
-          <span className="settings__eyebrow">APP DETAILS</span>
-          <h2>Diagnostics</h2>
-          <p className="settings__about">
-            Copy safe environment details to include in a bug report. Note contents, branch paths,
-            and passphrases are not included.
-          </p>
-          {diagnostics ? (
-            <dl className="tools-modal__diagnostics">
-              {diagnosticEntries(diagnostics, theme).map(([label, value]) => (
-                <div key={label}>
-                  <dt>{label}</dt>
-                  <dd>{value}</dd>
-                </div>
-              ))}
-            </dl>
-          ) : (
-            <div className="settings__field">
-              <p className="settings__about">Loading diagnostics…</p>
-            </div>
-          )}
-          <div className="settings__actions">
             <Button
               variant="secondary"
               size="sm"
-              disabled={!diagnostics}
-              onClick={() => void copyDiagnostics()}
+              loading={busy}
+              disabled={busy}
+              onClick={() => void createBackup()}
             >
-              Copy diagnostics
+              Create backup…
             </Button>
-          </div>
-          {copyStatus && <p className="settings__about">{copyStatus}</p>}
-        </section>
+            {createdBackupPath && (
+              <p className="settings__about" role="status">
+                Backup created at <span className="unlock-screen__path">{createdBackupPath}</span>
+              </p>
+            )}
+          </section>
 
-        <section className="settings__panel tools-modal__section">
-          <span className="settings__eyebrow">INTEGRITY</span>
-          <h2>Branch health</h2>
-          <p className="settings__about">
-            Checks branch metadata, encrypted note contents, recoverable files, and the search index.
-            This may take a while for large branches.
-          </p>
-          <Button
-            variant="secondary"
-            size="sm"
-            loading={busy}
-            disabled={busy}
-            onClick={() => void runHealthCheck()}
-          >
-            Run health check ({noteCount} notes)
-          </Button>
-          {healthReport && <HealthChecks report={healthReport} />}
-        </section>
+          <section className="settings__panel tools-modal__section">
+            <span className="settings__eyebrow">PORTABILITY</span>
+            <h2>Export as plain files</h2>
+            <p className="settings__about">
+              Writes every note as a Markdown file in its folder, every database as CSV and JSON,
+              and every attachment as an ordinary file, packed into one .zip named after this branch
+              and the date, in a folder you choose.{" "}
+              <strong>The export is not encrypted.</strong> Anyone who can read that file can read
+              your notes, so put it somewhere you trust and delete it when you are done. Items in
+              Trash are not exported.
+            </p>
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={busy}
+              disabled={busy}
+              onClick={() => void exportPlaintext()}
+            >
+              Export unencrypted copy…
+            </Button>
+            {exportResult && (
+              <div className="settings__about" role="status">
+                <p>
+                  Exported {exportResult.notes} note(s), {exportResult.databases} database(s), and{" "}
+                  {exportResult.attachments} attachment(s) to{" "}
+                  <span className="unlock-screen__path">{exportResult.path}</span>
+                </p>
+                {exportResult.skipped.length > 0 && (
+                  <p className="tools-modal__check--error">
+                    Could not export: {exportResult.skipped.join("; ")}
+                  </p>
+                )}
+              </div>
+            )}
+          </section>
 
-        <section className="settings__panel tools-modal__section">
-          <span className="settings__eyebrow">RECOVERY</span>
-          <h2>Verify a backup</h2>
-          <p className="settings__about">
-            Select a copied branch folder to verify its key check, manifest, and encrypted notes.
-            Verification does not change the selected folder.
-          </p>
-          <Button
-            variant="secondary"
-            size="sm"
-            loading={busy}
-            disabled={busy}
-            onClick={() => void chooseBackup()}
-          >
-            Choose backup folder…
-          </Button>
-          {backupPath && <p className="tools-modal__path">{backupPath}</p>}
-          {backupNeedsPassphrase && (
-            <>
-              <Input
-                type="password"
-                label="Backup passphrase"
-                value={backupPassphrase}
-                onChange={(event) => setBackupPassphrase(event.target.value)}
-                hint="Used only to verify this backup; it is not stored."
-              />
+          <section className="settings__panel tools-modal__section">
+            <span className="settings__eyebrow">STORAGE</span>
+            <h2>Unused attachments</h2>
+            <p className="settings__about">
+              Images and files stay in the branch after the note that used them is edited or
+              permanently deleted. This removes attachments that no note refers to, including notes
+              in Trash. Anything added in the last 24 hours is always kept.
+            </p>
+            <p className="settings__about" role="status">
+              {attachmentStatus ??
+                (unusedAttachments === null
+                  ? "Checking…"
+                  : unusedAttachments.count === 0
+                    ? "No unused attachments."
+                    : `${unusedAttachments.count} unused attachment(s), ${formatBytes(unusedAttachments.bytes)}.`)}
+            </p>
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={busy}
+              disabled={busy || !unusedAttachments || unusedAttachments.count === 0}
+              onClick={() => void removeUnusedAttachments()}
+            >
+              Remove unused attachments
+            </Button>
+            <Button variant="ghost" size="sm" onClick={onOpenAttachments}>
+              Manage attachments…
+            </Button>
+          </section>
+
+          <section className="settings__panel tools-modal__section">
+            <span className="settings__eyebrow">STORAGE</span>
+            <h2>Orphaned attachment data</h2>
+            <p className="settings__about">
+              Encrypted attachment files that the branch no longer lists, left by an interrupted
+              upload or by a repaired branch record. Nothing here is deleted automatically, because
+              after a repair such a file can be the only copy of an attachment. Files from the last
+              24 hours are never counted.
+            </p>
+            <p className="settings__about" role="status">
+              {orphanStatus ??
+                (orphanData === null
+                  ? "Checking…"
+                  : orphanData.count === 0
+                    ? "No orphaned attachment data."
+                    : `${orphanData.count} orphaned file(s), ${formatBytes(orphanData.bytes)}.`)}
+            </p>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={busy || !orphanData || orphanData.count === 0}
+              onClick={() => void removeOrphanData()}
+            >
+              Review and delete…
+            </Button>
+          </section>
+
+          <section className="settings__panel tools-modal__section">
+            <span className="settings__eyebrow">APP DETAILS</span>
+            <h2>Diagnostics</h2>
+            <p className="settings__about">
+              Copy safe environment details to include in a bug report. Note contents, branch paths,
+              and passphrases are not included.
+            </p>
+            {diagnostics ? (
+              <dl className="tools-modal__diagnostics">
+                {diagnosticEntries(diagnostics, theme).map(([label, value]) => (
+                  <div key={label}>
+                    <dt>{label}</dt>
+                    <dd>{value}</dd>
+                  </div>
+                ))}
+              </dl>
+            ) : (
+              <div className="settings__field">
+                <p className="settings__about">Loading diagnostics…</p>
+              </div>
+            )}
+            <div className="settings__actions">
               <Button
-                variant="primary"
+                variant="secondary"
                 size="sm"
-                loading={busy}
-                disabled={busy}
-                onClick={() =>
-                  backupPath && void verifySelectedBackup(backupPath, backupPassphrase)
-                }
+                disabled={!diagnostics}
+                onClick={() => void copyDiagnostics()}
               >
-                Verify backup
+                Copy diagnostics
               </Button>
-            </>
-          )}
-          {backupReport && <HealthChecks report={backupReport} />}
-        </section>
-        {error && <p className="tools-modal__check--error">{error}</p>}
-      </div>
-    </Modal>
+            </div>
+            {copyStatus && <p className="settings__about">{copyStatus}</p>}
+          </section>
+
+          <section className="settings__panel tools-modal__section">
+            <span className="settings__eyebrow">INTEGRITY</span>
+            <h2>Branch health</h2>
+            <p className="settings__about">
+              Checks branch metadata, encrypted note contents, recoverable files, and the search index.
+              This may take a while for large branches.
+            </p>
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={busy}
+              disabled={busy}
+              onClick={() => void runHealthCheck()}
+            >
+              Run health check ({noteCount} notes)
+            </Button>
+            {healthReport && <HealthChecks report={healthReport} />}
+          </section>
+
+          <section className="settings__panel tools-modal__section">
+            <span className="settings__eyebrow">RECOVERY</span>
+            <h2>Verify a backup</h2>
+            <p className="settings__about">
+              Select a copied branch folder to verify its key check, manifest, and encrypted notes.
+              Verification does not change the selected folder.
+            </p>
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={busy}
+              disabled={busy}
+              onClick={() => void chooseBackup()}
+            >
+              Choose backup folder…
+            </Button>
+            {backupPath && <p className="tools-modal__path">{backupPath}</p>}
+            {backupNeedsPassphrase && (
+              <>
+                <Input
+                  type="password"
+                  label="Backup passphrase"
+                  value={backupPassphrase}
+                  onChange={(event) => setBackupPassphrase(event.target.value)}
+                  hint="Used only to verify this backup; it is not stored."
+                />
+                <Button
+                  variant="primary"
+                  size="sm"
+                  loading={busy}
+                  disabled={busy}
+                  onClick={() =>
+                    backupPath && void verifySelectedBackup(backupPath, backupPassphrase)
+                  }
+                >
+                  Verify backup
+                </Button>
+              </>
+            )}
+            {backupReport && <HealthChecks report={backupReport} />}
+          </section>
+          {error && <p className="tools-modal__check--error">{error}</p>}
+        </div>
+      </Modal>
+      {dialogs}
+    </>
   );
 }
