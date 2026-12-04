@@ -1,5 +1,5 @@
 import { draftWrites } from "../lib/draft-writes";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Input, Modal } from "@aetherAssembly/ui";
 import type {
   DatabaseCellValue,
@@ -13,6 +13,7 @@ import type {
   DatabaseViewType,
 } from "../../shared/ipc";
 import { evaluateFormula, type FormulaValue } from "../../shared/formula";
+import { useDialogs } from "./useDialogs";
 
 const EDITABLE_TYPES: DatabasePropertyType[] = [
   "title",
@@ -79,6 +80,71 @@ function comparableValue(value: DatabaseCellValue | FormulaValue): string | numb
   if (typeof value === "number") return value;
   if (typeof value === "boolean") return value ? 1 : 0;
   return cellText(value).toLocaleLowerCase();
+}
+
+function computeRollup(
+  data: DatabaseData,
+  relatedData: Record<string, DatabaseData>,
+  row: DatabaseRow,
+  property: DatabaseProperty,
+): FormulaValue {
+    const relation = data.properties.find(
+    (candidate) => candidate.id === property.rollupRelationPropertyId,
+  );
+  const linked = relation?.relationDatabaseId
+    ? relatedData[relation.relationDatabaseId]
+    : undefined;
+  if (!relation || !linked) return null;
+  const relationIds = row.values[relation.id];
+  const linkedIds = Array.isArray(relationIds)
+    ? relationIds
+    : typeof relationIds === "string"
+      ? relationIds.split(",").map((id) => id.trim())
+      : [];
+  const target = linked.properties.find(
+    (candidate) => candidate.id === property.rollupTargetPropertyId,
+  );
+  if (!target) return null;
+  const values = linked.rows
+    .filter((linkedRow) => linkedIds.includes(linkedRow.id))
+    .map((linkedRow) => {
+      if (target.type !== "formula") return linkedRow.values[target.id] ?? null;
+      try {
+        return formulaValue(linked, linkedRow, target);
+      } catch (formulaError) {
+        return `#ERROR: ${formulaError instanceof Error ? formulaError.message : "Invalid formula"}`;
+      }
+    })
+    .filter((value) => value !== null);
+  switch (property.rollupFunction) {
+    case "count":
+      return values.length;
+    case "sum":
+      return values.reduce<number>(
+        (total, value) => total + (typeof value === "number" ? value : Number(value) || 0),
+        0,
+      );
+    case "average":
+      return values.length
+        ? values.reduce<number>(
+            (total, value) => total + (typeof value === "number" ? value : Number(value) || 0),
+            0,
+          ) / values.length
+        : null;
+    case "min":
+      return values.length ? Math.min(...values.map(Number)) : null;
+    case "max":
+      return values.length ? Math.max(...values.map(Number)) : null;
+    default:
+      return values.map((value) => (Array.isArray(value) ? value.join(", ") : String(value)));
+  }
+}
+
+// A stable fallback, so the memoized row pipeline below is not invalidated every render.
+const DEFAULT_VIEWS: DatabaseViewDefinition[] = [{ id: "table", name: "Table", type: "table" }];
+
+function computedKey(rowId: string, propertyId: string): string {
+  return `${rowId}\u0000${propertyId}`;
 }
 
 function DatabaseViewIcon({ type }: { type: DatabaseViewType }) {
@@ -149,7 +215,14 @@ interface DatabaseViewProps {
 }
 
 export function DatabaseView({ databaseId, onDeleted, onRenamed }: DatabaseViewProps) {
+  const { dialogs, confirm } = useDialogs();
   const [data, setData] = useState<DatabaseData | null>(null);
+  // The newest data, readable from an async handler that resumes after an await (a closure
+  // would hold the value from when the handler started).
+  const dataRef = useRef<DatabaseData | null>(null);
+  useEffect(() => {
+    dataRef.current = data;
+  }, [data]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [renamingDatabase, setRenamingDatabase] = useState(false);
@@ -202,7 +275,7 @@ export function DatabaseView({ databaseId, onDeleted, onRenamed }: DatabaseViewP
   }, [databaseId]);
 
   const rowsById = useMemo(() => new Map(data?.rows.map((row) => [row.id, row]) ?? []), [data]);
-  const views = data?.views ?? [{ id: "table", name: "Table", type: "table" as const }];
+  const views = data?.views ?? DEFAULT_VIEWS;
   const activeView =
     views.find((view) => view.id === data?.activeViewId) ?? views[0];
   const activeViewId = activeView?.id ?? "table";
@@ -341,21 +414,21 @@ export function DatabaseView({ databaseId, onDeleted, onRenamed }: DatabaseViewP
     try {
       await draftWrites.flush();
       const row = await window.driftleaf.databases.createRow(databaseId);
-      // Merge onto whatever `data` actually is by the time this resolves, not the value
-      // captured when the function was called — a cell edit or another row op can commit
-      // during either await above, and basing the merge on a stale snapshot would silently
-      // revert it. The functional updater always sees React's latest state.
-      let nextData: DatabaseData | null = null;
-      setData((current) => {
-        if (!current) return current;
-        const nextRow = {
-          ...row,
-          values: { ...row.values, [property.id]: localDateKey(date) },
-        };
-        nextData = { ...current, rows: [...current.rows, nextRow] };
-        return nextData;
-      });
-      if (nextData) await save(nextData);
+      // Merge onto whatever the data actually is by the time this resolves, not the value
+      // captured when the function was called: a cell edit or another row op can commit
+      // during either await above, and a stale snapshot would silently revert it. (A
+      // functional setData updater is not used to build the saved value: React may run it
+      // later, so the value would still be unset when it is needed right here.)
+      const current = dataRef.current;
+      if (!current) return;
+      const nextRow = {
+        ...row,
+        values: { ...row.values, [property.id]: localDateKey(date) },
+      };
+      const nextData = { ...current, rows: [...current.rows, nextRow] };
+      dataRef.current = nextData;
+      setData(nextData);
+      await save(nextData);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not add calendar row");
     } finally {
@@ -377,13 +450,13 @@ export function DatabaseView({ databaseId, onDeleted, onRenamed }: DatabaseViewP
   }
 
   async function deleteDatabase() {
-    if (
-      !window.confirm(
-        `Move the "${data?.meta.title ?? "database"}" database and all its rows to Trash? You can restore it during the configured retention period.`,
-      )
-    ) {
-      return;
-    }
+    const confirmed = await confirm({
+      title: "Move database to Trash",
+      message: `Move the "${data?.meta.title ?? "database"}" database and all its rows to Trash? You can restore it during the configured retention period.`,
+      confirmLabel: "Move to Trash",
+      danger: true,
+    });
+    if (!confirmed) return;
     setError(null);
     try {
       await window.driftleaf.databases.delete(databaseId);
@@ -421,11 +494,12 @@ export function DatabaseView({ databaseId, onDeleted, onRenamed }: DatabaseViewP
   }
 
   async function exportDatabase(format: DatabaseExportFormat) {
-    if (!window.confirm(
-      `Export this database as an unencrypted ${format.toUpperCase()} file? The exported file can be read by anyone with access to its location.`,
-    )) {
-      return;
-    }
+    const confirmed = await confirm({
+      title: "Export unencrypted copy",
+      message: `Export this database as an unencrypted ${format.toUpperCase()} file? The exported file can be read by anyone with access to its location.`,
+      confirmLabel: "Export",
+    });
+    if (!confirmed) return;
     setError(null);
     try {
       await draftWrites.flush();
@@ -634,9 +708,13 @@ export function DatabaseView({ databaseId, onDeleted, onRenamed }: DatabaseViewP
       setError(`Remove the "${dependentRollup.name}" rollup before deleting this relation.`);
       return;
     }
-    if (!window.confirm(`Delete the "${property.name}" property and its values from every row?`)) {
-      return;
-    }
+    const confirmed = await confirm({
+      title: "Delete property",
+      message: `Delete the "${property.name}" property and its values from every row?`,
+      confirmLabel: "Delete property",
+      danger: true,
+    });
+    if (!confirmed) return;
     const properties = data.properties.filter((item) => item.id !== propertyId);
     const rows = data.rows.map((row) => {
       const values = { ...row.values };
@@ -657,122 +735,113 @@ export function DatabaseView({ databaseId, onDeleted, onRenamed }: DatabaseViewP
     );
   }
 
-  function rollupValue(row: DatabaseRow, property: DatabaseProperty): FormulaValue {
-    const relation = data?.properties.find(
-      (candidate) => candidate.id === property.rollupRelationPropertyId,
-    );
-    const linked = relation?.relationDatabaseId
-      ? relatedData[relation.relationDatabaseId]
-      : undefined;
-    if (!relation || !linked) return null;
-    const relationIds = row.values[relation.id];
-    const linkedIds = Array.isArray(relationIds)
-      ? relationIds
-      : typeof relationIds === "string"
-        ? relationIds.split(",").map((id) => id.trim())
-        : [];
-    const target = linked.properties.find(
-      (candidate) => candidate.id === property.rollupTargetPropertyId,
-    );
-    if (!target) return null;
-    const values = linked.rows
-      .filter((linkedRow) => linkedIds.includes(linkedRow.id))
-      .map((linkedRow) => {
-        if (target.type !== "formula") return linkedRow.values[target.id] ?? null;
-        try {
-          return formulaValue(linked, linkedRow, target);
-        } catch (formulaError) {
-          return `#ERROR: ${formulaError instanceof Error ? formulaError.message : "Invalid formula"}`;
+  // Formula and rollup cells are evaluated once per change to the data (or to a related
+  // database), not once per cell per render. Typing in an unrelated field, switching the
+  // calendar month, or opening a menu re-renders without re-running any formula.
+  const computedValues = useMemo(() => {
+    const values = new Map<string, FormulaValue>();
+    if (!data) return values;
+    for (const property of data.properties) {
+      if (property.type !== "formula" && property.type !== "rollup") continue;
+      for (const row of data.rows) {
+        let value: FormulaValue;
+        if (property.type === "formula") {
+          try {
+            value = formulaValue(data, row, property);
+          } catch (err) {
+            value = `#ERROR: ${err instanceof Error ? err.message : "Invalid formula"}`;
+          }
+        } else {
+          value = computeRollup(data, relatedData, row, property);
         }
-      })
-      .filter((value) => value !== null);
-    switch (property.rollupFunction) {
-      case "count":
-        return values.length;
-      case "sum":
-        return values.reduce<number>(
-          (total, value) => total + (typeof value === "number" ? value : Number(value) || 0),
-          0,
-        );
-      case "average":
-        return values.length
-          ? values.reduce<number>(
-              (total, value) => total + (typeof value === "number" ? value : Number(value) || 0),
-              0,
-            ) / values.length
-          : null;
-      case "min":
-        return values.length ? Math.min(...values.map(Number)) : null;
-      case "max":
-        return values.length ? Math.max(...values.map(Number)) : null;
-      default:
-        return values.map((value) => (Array.isArray(value) ? value.join(", ") : String(value)));
-    }
-  }
-
-  function propertyValue(row: DatabaseRow, property: DatabaseProperty): FormulaValue {
-    if (property.type === "formula") {
-      try {
-        return formulaValue(data!, row, property);
-      } catch (err) {
-        return `#ERROR: ${err instanceof Error ? err.message : "Invalid formula"}`;
+        values.set(computedKey(row.id, property.id), value);
       }
     }
-    if (property.type === "rollup") return rollupValue(row, property);
-    return row.values[property.id] ?? null;
-  }
+    return values;
+  }, [data, relatedData]);
+
+  const propertyValue = useCallback(
+    (row: DatabaseRow, property: DatabaseProperty): FormulaValue =>
+      property.type === "formula" || property.type === "rollup"
+        ? (computedValues.get(computedKey(row.id, property.id)) ?? null)
+        : (row.values[property.id] ?? null),
+    [computedValues],
+  );
 
   const normalizedQuickFilter = quickFilter.trim().toLocaleLowerCase();
-  const filteredRows = (data?.rows ?? []).filter((row) => {
-    if (
-      normalizedQuickFilter &&
-      !data!.properties.some((property) =>
-        cellText(propertyValue(row, property)).toLocaleLowerCase().includes(normalizedQuickFilter),
-      )
-    ) {
-      return false;
-    }
-    return (activeView?.filters ?? []).every((filter) => {
-      const property = data!.properties.find((item) => item.id === filter.propertyId);
-      if (!property) return true;
-      const value = cellText(propertyValue(row, property)).trim();
-      if (filter.operator === "is_empty") return !value;
-      if (filter.operator === "is_not_empty") return !!value;
-      if (filter.operator === "equals") {
-        return value.toLocaleLowerCase() === filter.value.toLocaleLowerCase();
+  const sortedRows = useMemo(() => {
+    if (!data) return [];
+    const filters = activeView?.filters ?? [];
+    const filtered = data.rows.filter((row) => {
+      if (
+        normalizedQuickFilter &&
+        !data.properties.some((property) =>
+          cellText(propertyValue(row, property)).toLocaleLowerCase().includes(normalizedQuickFilter),
+        )
+      ) {
+        return false;
       }
-      return value.toLocaleLowerCase().includes(filter.value.toLocaleLowerCase());
+      return filters.every((filter) => {
+        const property = data.properties.find((item) => item.id === filter.propertyId);
+        if (!property) return true;
+        const value = cellText(propertyValue(row, property)).trim();
+        if (filter.operator === "is_empty") return !value;
+        if (filter.operator === "is_not_empty") return !!value;
+        if (filter.operator === "equals") {
+          return value.toLocaleLowerCase() === filter.value.toLocaleLowerCase();
+        }
+        return value.toLocaleLowerCase().includes(filter.value.toLocaleLowerCase());
+      });
     });
-  });
-  const sortProperty = activeView?.sortPropertyId
-    ? data?.properties.find((property) => property.id === activeView.sortPropertyId)
-    : undefined;
-  const sortedRows = [...filteredRows].sort((left, right) => {
-    if (!sortProperty) return 0;
-    const a = comparableValue(propertyValue(left, sortProperty));
-    const b = comparableValue(propertyValue(right, sortProperty));
-    const result =
-      typeof a === "number" && typeof b === "number" ? a - b : String(a).localeCompare(String(b));
-    return activeView?.sortDirection === "descending" ? -result : result;
-  });
+    const sortProperty = activeView?.sortPropertyId
+      ? data.properties.find((property) => property.id === activeView.sortPropertyId)
+      : undefined;
+    if (!sortProperty) return filtered;
+    return filtered.sort((left, right) => {
+      const a = comparableValue(propertyValue(left, sortProperty));
+      const b = comparableValue(propertyValue(right, sortProperty));
+      const result =
+        typeof a === "number" && typeof b === "number" ? a - b : String(a).localeCompare(String(b));
+      return activeView?.sortDirection === "descending" ? -result : result;
+    });
+  }, [data, activeView, normalizedQuickFilter, propertyValue]);
+
   const groupProperty = activeView?.groupPropertyId
     ? data?.properties.find((property) => property.id === activeView.groupPropertyId)
     : undefined;
-  const groupLabel = (row: DatabaseRow) => {
-    const value = groupProperty ? cellText(propertyValue(row, groupProperty)) : "";
-    return value || "No value";
-  };
-  const boardGroups = groupProperty
-    ? [
-        ...new Set([
-          ...(groupProperty.options ?? []),
-          ...sortedRows.map(groupLabel),
-        ]),
-      ]
-    : [];
+  // Rows bucketed by their group value, in sorted order, computed once rather than by
+  // re-filtering every row for every group on every render.
+  const { rowsByGroup, boardGroups } = useMemo(() => {
+    const buckets = new Map<string, DatabaseRow[]>();
+    if (groupProperty) {
+      for (const row of sortedRows) {
+        const label = cellText(propertyValue(row, groupProperty)) || "No value";
+        const bucket = buckets.get(label);
+        if (bucket) bucket.push(row);
+        else buckets.set(label, [row]);
+      }
+    }
+    return {
+      rowsByGroup: buckets,
+      boardGroups: groupProperty ? [...new Set([...(groupProperty.options ?? []), ...buckets.keys()])] : [],
+    };
+  }, [groupProperty, sortedRows, propertyValue]);
   const dateProperty = activeView?.datePropertyId
     ? data?.properties.find((property) => property.id === activeView.datePropertyId)
     : undefined;
+  // Rows by calendar day, so each of the 42 day cells looks its rows up instead of
+  // scanning every row.
+  const rowsByDay = useMemo(() => {
+    const days = new Map<string, DatabaseRow[]>();
+    if (!dateProperty) return days;
+    for (const row of sortedRows) {
+      const day = cellText(propertyValue(row, dateProperty)).slice(0, 10);
+      const bucket = days.get(day);
+      if (bucket) bucket.push(row);
+      else days.set(day, [row]);
+    }
+    return days;
+  }, [dateProperty, sortedRows, propertyValue]);
   const endDateProperty = activeView?.endDatePropertyId
     ? data?.properties.find((property) => property.id === activeView.endDatePropertyId)
     : undefined;
@@ -803,20 +872,14 @@ export function DatabaseView({ databaseId, onDeleted, onRenamed }: DatabaseViewP
     const row = rowsById.get(rowId);
     if (!row || !data) return null;
     if (property.type === "formula") {
-      let value: FormulaValue;
-      try {
-        value = formulaValue(data, row, property);
-      } catch (err) {
-        value = `#ERROR: ${err instanceof Error ? err.message : "Invalid formula"}`;
-      }
       return (
         <div className="database__formula-cell" title={property.formula ?? "No formula set"}>
-          {cellText(value)}
+          {cellText(propertyValue(row, property))}
         </div>
       );
     }
     if (property.type === "rollup") {
-      const value = rollupValue(row, property);
+      const value = propertyValue(row, property);
       return <span>{Array.isArray(value) ? value.join(", ") : cellText(value)}</span>;
     }
     if (property.type === "relation" && property.relationDatabaseId) {
@@ -1023,7 +1086,7 @@ export function DatabaseView({ databaseId, onDeleted, onRenamed }: DatabaseViewP
             <h1>{data.meta.title}</h1>
           )}
           <p>
-            {filteredRows.length} of {data.rows.length} rows · {activeView?.name ?? "Table"}
+            {sortedRows.length} of {data.rows.length} rows · {activeView?.name ?? "Table"}
             {busy ? " · Saving…" : ""}
           </p>
         </div>
@@ -1306,12 +1369,11 @@ export function DatabaseView({ databaseId, onDeleted, onRenamed }: DatabaseViewP
           </thead>
           <tbody>
             {groupProperty
-              ? [...new Set(sortedRows.map(groupLabel))].flatMap((group) => [
+              ? [...rowsByGroup.keys()].flatMap((group) => [
                   <tr className="database__group-heading" key={`group-${group}`}>
                     <th colSpan={data.properties.length + 1}>{group}</th>
                   </tr>,
-                  ...sortedRows
-                    .filter((row) => groupLabel(row) === group)
+                  ...(rowsByGroup.get(group) ?? [])
                     .map((row) => (
                       <tr key={row.id}>
                         {data.properties.map((property) => (
@@ -1346,8 +1408,7 @@ export function DatabaseView({ databaseId, onDeleted, onRenamed }: DatabaseViewP
             ? boardGroups.map((group) => (
                 <section className="database__board-column" key={group}>
                   <h2>{group}</h2>
-                  {sortedRows
-                    .filter((row) => groupLabel(row) === group)
+                  {(rowsByGroup.get(group) ?? [])
                     .map((row) => (
                       <article className="database__board-card" key={row.id}>
                         <strong>{titleProperty ? cellText(propertyValue(row, titleProperty)) : "Untitled"}</strong>
@@ -1623,9 +1684,7 @@ export function DatabaseView({ databaseId, onDeleted, onRenamed }: DatabaseViewP
                 ))}
               {visibleCalendarDays.map((date) => {
                 const day = localDateKey(date);
-                const rows = sortedRows.filter(
-                  (row) => cellText(propertyValue(row, dateProperty)).slice(0, 10) === day,
-                );
+                const rows = rowsByDay.get(day) ?? [];
                 const isCurrentMonth = date.getMonth() === calendarMonth.getMonth();
                 return (
                   <div
@@ -1952,6 +2011,7 @@ export function DatabaseView({ databaseId, onDeleted, onRenamed }: DatabaseViewP
         </form>
       </Modal>
       {error && <p className="database__error">{error}</p>}
+      {dialogs}
     </section>
   );
 }
