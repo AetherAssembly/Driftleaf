@@ -13,13 +13,13 @@ zeroize = "1"
 # (observable in database_import.rs's column-discovery order, among other places).
 serde_json = { version = "1", features = ["preserve_order"] }
 hex = "0.4"
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 regex = "1"
 base64 = "0.22"
 # Only for the local calendar date in a new branch's "{{date}}" template notes.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-quick-xml = "0.38"
+quick-xml = "0.42"
 md-5 = "0.10"
 
 [dev-dependencies]

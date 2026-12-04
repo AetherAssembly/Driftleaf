@@ -1146,9 +1146,23 @@ mod tests {
         let directory = attachments_directory(&root);
         let long_ago = std::time::SystemTime::now() - std::time::Duration::from_millis(2 * ATTACHMENT_UNUSED_GRACE_MS);
         let age = |path: &Path| {
-            // A directory cannot be opened for writing; setting its times needs only ownership.
-            let file = if path.is_dir() { fs::File::open(path) } else { fs::File::options().write(true).open(path) };
-            file.unwrap().set_modified(long_ago).unwrap();
+            let mut options = fs::OpenOptions::new();
+            if path.is_dir() {
+                // A directory cannot be opened for writing. Setting its times needs only
+                // ownership on Unix; Windows needs backup semantics and attribute access.
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::OpenOptionsExt;
+                    options
+                        .access_mode(0x0100) // FILE_WRITE_ATTRIBUTES
+                        .custom_flags(0x0200_0000); // FILE_FLAG_BACKUP_SEMANTICS
+                }
+                #[cfg(not(windows))]
+                options.read(true);
+            } else {
+                options.write(true);
+            }
+            options.open(path).unwrap().set_modified(long_ago).unwrap();
         };
 
         // An old unindexed file, an old unindexed chunk directory, a recent unindexed file,

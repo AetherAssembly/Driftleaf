@@ -66,8 +66,8 @@ struct EnexNote {
     resources: Vec<EnexResource>,
 }
 
-fn xml_tag_name(name: &[u8]) -> String {
-    String::from_utf8_lossy(name).to_ascii_lowercase()
+fn xml_tag_name(name: &str) -> String {
+    name.to_ascii_lowercase()
 }
 
 fn parse_enex(source: &str) -> Result<Vec<EnexNote>, String> {
@@ -98,9 +98,9 @@ fn parse_enex(source: &str) -> Result<Vec<EnexNote>, String> {
                 }
             }
             Ok(Event::Text(event)) => {
-                let decoded = event
-                    .decode()
-                    .map_err(|error| format!("invalid ENEX XML: {error}"))?;
+                // Content is already UTF-8. `into_inner` skips the line-ending normalization
+                // that `xml_content` applies, keeping text byte-for-byte as written (as before).
+                let decoded = event.into_inner();
                 let text = quick_xml::escape::unescape(&decoded)
                     .map_err(|error| format!("invalid ENEX XML: {error}"))?;
                 if let Some(tag) = stack.last().map(String::as_str) {
@@ -121,9 +121,7 @@ fn parse_enex(source: &str) -> Result<Vec<EnexNote>, String> {
                 }
             }
             Ok(Event::GeneralRef(event)) => {
-                let entity = event
-                    .decode()
-                    .map_err(|error| format!("invalid ENEX XML: {error}"))?;
+                let entity = event.borrow().into_inner();
                 let text = event
                     .resolve_char_ref()
                     .map_err(|error| format!("invalid ENEX XML: {error}"))?
@@ -150,7 +148,7 @@ fn parse_enex(source: &str) -> Result<Vec<EnexNote>, String> {
                 }
             }
             Ok(Event::CData(event)) => {
-                let text = String::from_utf8_lossy(event.as_ref());
+                let text: &str = event.as_ref();
                 if stack.last().is_some_and(|tag| tag == "content") {
                     if let Some(note) = note.as_mut() {
                         note.content.push_str(&text);
