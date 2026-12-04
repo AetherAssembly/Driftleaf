@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Button } from "@aetherAssembly/ui";
 import type { CanvasState, CanvasItem, DatabaseMeta, NoteMeta } from "../../shared/ipc";
+import { useDialogs } from "./useDialogs";
 
 interface CanvasViewProps {
   canvas: CanvasState;
@@ -23,6 +24,11 @@ const visuallyHiddenStyle: React.CSSProperties = {
 };
 
 const KEYBOARD_MOVE_STEP = 24;
+// The branch refuses more than this (see validate_canvas_state), so say so here instead of
+// letting the save fail after the fact.
+const MAX_CANVASES = 100;
+const MAX_CANVAS_ITEMS = 500;
+const MAX_CANVAS_NAME_LENGTH = 80;
 
 export function CanvasView({
   canvas,
@@ -35,6 +41,7 @@ export function CanvasView({
   const [selectedNoteId, setSelectedNoteId] = useState("");
   const [selectedDatabaseId, setSelectedDatabaseId] = useState("");
   const [announcement, setAnnouncement] = useState("");
+  const { dialogs, confirm, prompt } = useDialogs();
   const active =
     canvas.canvases.find((entry) => entry.id === canvas.activeCanvasId) ?? canvas.canvases[0];
   const items = active?.items ?? [];
@@ -51,6 +58,10 @@ export function CanvasView({
 
   function add(kind: CanvasItem["kind"], targetId: string) {
     if (!targetId || items.some((item) => item.kind === kind && item.targetId === targetId)) return;
+    if (items.length >= MAX_CANVAS_ITEMS) {
+      setAnnouncement(`A canvas can hold at most ${MAX_CANVAS_ITEMS} cards`);
+      return;
+    }
     const column = items.length % 3;
     const row = Math.floor(items.length / 3);
     const item: CanvasItem = {
@@ -117,32 +128,50 @@ export function CanvasView({
   const stageWidth = Math.max(1400, ...items.map((item) => item.x + 350));
   const stageHeight = Math.max(900, ...items.map((item) => item.y + 300));
 
-  function createCanvas() {
-    const name = window.prompt("Canvas name", "Untitled canvas")?.trim();
-    if (!name || name.length > 80) return;
-    if (canvas.canvases.some((entry) => entry.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
-      setAnnouncement("Canvas names must be unique");
+  // Why a canvas name is not acceptable, or null. `exceptId` is the canvas being renamed.
+  function canvasNameProblem(raw: string, exceptId?: string): string | null {
+    const name = raw.trim();
+    if (!name) return "Enter a name for the canvas";
+    if (name.length > MAX_CANVAS_NAME_LENGTH) {
+      return `Canvas names can be at most ${MAX_CANVAS_NAME_LENGTH} characters`;
+    }
+    const taken = canvas.canvases.some(
+      (entry) => entry.id !== exceptId && entry.name.toLocaleLowerCase() === name.toLocaleLowerCase(),
+    );
+    return taken ? "A canvas with that name already exists" : null;
+  }
+
+  async function createCanvas() {
+    if (canvas.canvases.length >= MAX_CANVASES) {
+      setAnnouncement(`A branch can have at most ${MAX_CANVASES} canvases`);
       return;
     }
+    const answer = await prompt({
+      title: "New canvas",
+      label: "Canvas name",
+      initialValue: "Untitled canvas",
+      confirmLabel: "Create",
+      validate: (value) => canvasNameProblem(value),
+    });
+    if (answer === null) return;
     const id = crypto.randomUUID();
     onUpdate({
-      canvases: [...canvas.canvases, { id, name, items: [] }],
+      canvases: [...canvas.canvases, { id, name: answer.trim(), items: [] }],
       activeCanvasId: id,
     });
   }
 
-  function renameCanvas() {
+  async function renameCanvas() {
     if (!active) return;
-    const name = window.prompt("Rename canvas", active.name)?.trim();
-    if (!name || name.length > 80) return;
-    if (
-      canvas.canvases.some(
-        (entry) => entry.id !== active.id && entry.name.toLocaleLowerCase() === name.toLocaleLowerCase(),
-      )
-    ) {
-      setAnnouncement("Canvas names must be unique");
-      return;
-    }
+    const answer = await prompt({
+      title: "Rename canvas",
+      label: "Canvas name",
+      initialValue: active.name,
+      confirmLabel: "Rename",
+      validate: (value) => canvasNameProblem(value, active.id),
+    });
+    if (answer === null) return;
+    const name = answer.trim();
     onUpdate({
       ...canvas,
       canvases: canvas.canvases.map((entry) =>
@@ -151,9 +180,15 @@ export function CanvasView({
     });
   }
 
-  function deleteCanvas() {
+  async function deleteCanvas() {
     if (!active || canvas.canvases.length === 1) return;
-    if (!window.confirm(`Delete canvas "${active.name}"? Its cards will be removed.`)) return;
+    const confirmed = await confirm({
+      title: "Delete canvas",
+      message: `Delete the canvas "${active.name}"? Its cards will be removed. The notes and databases on it are not affected.`,
+      confirmLabel: "Delete canvas",
+      danger: true,
+    });
+    if (!confirmed) return;
     const remaining = canvas.canvases.filter((entry) => entry.id !== active.id);
     onUpdate({
       canvases: remaining,
@@ -323,6 +358,7 @@ export function CanvasView({
           )}
         </div>
       </div>
+      {dialogs}
     </section>
   );
 }
