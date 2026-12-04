@@ -288,9 +288,19 @@ export default function App() {
     }
   }), []);
 
+  // Bumped whenever the branch locks or unlocks. A refresh that was started under an earlier
+  // value is dropped, so a slow response (or a "No branch is unlocked" rejection) arriving
+  // after Lock cannot put the previous branch's names back on screen.
+  const vaultEpoch = useRef(0);
+  useEffect(() => {
+    vaultEpoch.current += 1;
+  }, [unlocked]);
+
   const refreshVaultState = useCallback(async () => {
-    const [folderList, noteList, databaseList, canvasList, trashList, branchPersonalization] =
-      await Promise.all([
+    const epoch = vaultEpoch.current;
+    let loaded;
+    try {
+      loaded = await Promise.all([
         window.driftleaf.notes.listFolders(),
         window.driftleaf.notes.list(),
         window.driftleaf.databases.list(),
@@ -298,6 +308,12 @@ export default function App() {
         window.driftleaf.trash.list(),
         window.driftleaf.personalization.read(),
       ]);
+    } catch (error) {
+      if (epoch !== vaultEpoch.current) return;
+      throw error;
+    }
+    if (epoch !== vaultEpoch.current) return;
+    const [folderList, noteList, databaseList, canvasList, trashList, branchPersonalization] = loaded;
     setFolders(folderList);
     setNotes(noteList);
     setDatabases(databaseList);
@@ -405,7 +421,8 @@ export default function App() {
           quickCaptureOpen ||
           showWelcome ||
           extensionsOpen ||
-          trashOpen
+          trashOpen ||
+          attachmentsOpen
         )
           return;
         setCommandPaletteOpen((v) => !v);
@@ -413,7 +430,7 @@ export default function App() {
     }
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [unlocked, settingsOpen, vaultToolsOpen, moveNoteId, quickCaptureOpen, showWelcome, extensionsOpen, trashOpen]);
+  }, [unlocked, settingsOpen, vaultToolsOpen, moveNoteId, quickCaptureOpen, showWelcome, extensionsOpen, trashOpen, attachmentsOpen]);
 
   // The shell hands dropped files to the page as ordinary HTML5 drops (see
   // disable_drag_drop_handler in src-tauri/src/main.rs). The editor turns those into
@@ -551,14 +568,28 @@ export default function App() {
       await draftWrites.flush();
       const content = await window.driftleaf.notes.read(selectedNote.id);
       const rendered = marked.parse(content, { async: false });
+      // Only text structure is printed. Anything that could fetch a resource when the page is
+      // laid out (images, media, frames, inline styles with url(), SVG) is removed.
       const html = DOMPurify.sanitize(rendered, {
         USE_PROFILES: { html: true },
-        FORBID_TAGS: ["img", "video", "audio", "iframe", "object", "embed", "script", "style"],
+        FORBID_TAGS: ["img", "video", "audio", "iframe", "object", "embed", "script", "style", "svg", "link"],
+        FORBID_ATTR: ["style", "srcset", "background", "poster"],
       });
       setPdfPrint({ title: selectedNote.title || "Untitled", html });
+      // The printout is removed when printing finishes (or is cancelled), not on a timer:
+      // a long print preview would otherwise lose the content mid-way.
+      const finish = () => {
+        window.removeEventListener("afterprint", finish);
+        setPdfPrint(null);
+      };
+      window.addEventListener("afterprint", finish);
       window.setTimeout(() => {
-        window.print();
-        window.setTimeout(() => setPdfPrint(null), 2000);
+        try {
+          window.print();
+        } catch (error) {
+          finish();
+          throw error;
+        }
       }, 100);
     } catch (error) {
       showToast(error instanceof Error ? error.message : "Could not export the note");
@@ -567,11 +598,17 @@ export default function App() {
 
   async function updateCanvas(state: CanvasState) {
     setCanvasState(state);
-    draftWrites.set("canvas", () => window.driftleaf.canvas.update(state));
+    draftWrites.set("canvas", () => window.driftleaf.canvas.update(state), { discardOnFailure: true });
     try {
       await draftWrites.flush();
     } catch (error) {
-      showToast(error instanceof Error ? error.message : "Could not save canvas; changes retained for retry");
+      showToast(error instanceof Error ? error.message : "Could not save canvas");
+      // The rejected layout is dropped (see DraftWrites), so show what is actually saved.
+      try {
+        setCanvasState(await window.driftleaf.canvas.read());
+      } catch {
+        // Keep the layout on screen; the next canvas change saves a fresh snapshot.
+      }
     }
   }
 
@@ -662,6 +699,17 @@ export default function App() {
       draftWrites.remove(`note:${selectedNote.id}`);
       draftWrites.remove(`title:${selectedNote.id}`);
       setNotes((prev) => prev.filter((n) => n.id !== selectedNote.id));
+      // The backend drops a trashed note's canvas cards; mirror that here so the next
+      // canvas edit does not send a card for a note that no longer exists.
+      setCanvasState((prev) => ({
+        ...prev,
+        canvases: prev.canvases.map((canvas) => ({
+          ...canvas,
+          items: canvas.items.filter(
+            (item) => !(item.kind === "note" && item.targetId === selectedNote.id),
+          ),
+        })),
+      }));
       setTrashCount((count) => count + 1);
       await refreshNoteGraph();
       setSelectedNote(null);

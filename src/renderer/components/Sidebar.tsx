@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Button, Input, Badge, Modal } from "@aetherAssembly/ui";
 import DOMPurify from "dompurify";
 import type { DatabaseMeta, NoteMeta, SearchResult } from "../../shared/ipc";
@@ -160,6 +160,29 @@ export function Sidebar({
     if (folder === "") return notes.length;
     return notes.filter((n) => n.folderPath === folder || n.folderPath.startsWith(folder + "/"))
       .length;
+  }
+
+  const folderTreeRef = useRef<HTMLDivElement>(null);
+
+  // The folder list is a tree widget: one tab stop (the selected folder), then the arrow
+  // keys, Home and End move between folders. Enter and Space select, as on any button.
+  function handleFolderTreeKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    const keys = ["ArrowDown", "ArrowUp", "Home", "End"];
+    if (!keys.includes(event.key) || event.altKey || event.ctrlKey || event.metaKey) return;
+    // Not while a folder is being renamed: Home and End belong to that text field.
+    if ((event.target as HTMLElement).getAttribute("role") !== "treeitem") return;
+    const items = Array.from(
+      folderTreeRef.current?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? [],
+    );
+    if (items.length === 0) return;
+    const current = items.indexOf(event.target as HTMLElement);
+    let next: number;
+    if (event.key === "ArrowDown") next = Math.min(items.length - 1, current + 1);
+    else if (event.key === "ArrowUp") next = Math.max(0, current - 1);
+    else if (event.key === "Home") next = 0;
+    else next = items.length - 1;
+    event.preventDefault();
+    items[next]?.focus();
   }
 
   function folderDepth(folderPath: string): number {
@@ -349,7 +372,13 @@ export function Sidebar({
             <span className="sidebar__section-label">Folders</span>
           </div>
 
-          <div className="sidebar__folders">
+          <div
+            className="sidebar__folders"
+            role="tree"
+            aria-label="Folders"
+            ref={folderTreeRef}
+            onKeyDown={handleFolderTreeKeyDown}
+          >
             {folders.map((folder) => (
               <div
                 key={folder || "root"}
@@ -373,7 +402,9 @@ export function Sidebar({
                     className={`sidebar__folder${folder === selectedFolder ? " sidebar__folder--active" : ""}`}
                     onClick={() => onSelectFolder(folder)}
                     role="treeitem"
-                    aria-expanded={folder === selectedFolder}
+                    aria-level={folderDepth(folder) + 1}
+                    aria-selected={folder === selectedFolder}
+                    tabIndex={folder === selectedFolder || (!folders.includes(selectedFolder) && folder === folders[0]) ? 0 : -1}
                     aria-label={`${folderLabel(folder)} folder`}
                   >
                     {folderLabel(folder)}

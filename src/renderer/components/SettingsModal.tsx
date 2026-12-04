@@ -398,7 +398,7 @@ export function SettingsModal({
                   type="checkbox"
                   checked={settings.checkUpdatesAutomatically}
                   onChange={(event) =>
-                    onPatch({ checkUpdatesAutomatically: event.target.checked })
+                    void patchSettings({ checkUpdatesAutomatically: event.target.checked })
                   }
                 />
                 Check for updates and announcements when Driftleaf starts
@@ -484,12 +484,12 @@ export function SettingsModal({
                     <small>LAST OPENED BRANCH</small>
                     <strong title={settings.lastVaultPath ?? ""}>{lastVaultName}</strong>
                   </div>
-                  <Button variant="ghost" size="sm" onClick={() => onPatch({ lastVaultPath: null })}>
+                  <Button variant="ghost" size="sm" onClick={() => void patchSettings({ lastVaultPath: null })}>
                     Forget
                   </Button>
                 </div>
               )}
-              <SecuritySettings settings={settings} onPatch={onPatch} />
+              <SecuritySettings settings={settings} onPatch={(update) => void patchSettings(update)} />
               <div className="settings__tools-card">
                 <div>
                   <strong>Diagnostics &amp; Branch Health</strong>

@@ -54,11 +54,37 @@ export class MermaidWidget extends WidgetType {
         const id = `driftleaf-mermaid-${++mermaidRenderId}`;
         const { svg } = await mermaid.render(id, this.source);
         element.classList.remove("cm-mermaid--pending");
-        element.innerHTML = DOMPurify.sanitize(svg, { USE_PROFILES: { svg: true } });
+        element.innerHTML = sanitizeDiagramSvg(svg);
         view.requestMeasure();
       })
       .catch((error: unknown) => showDiagramError(element, error));
     return element;
+  }
+}
+
+// Mermaid draws most node labels as HTML inside <foreignObject>, which DOMPurify's SVG profile
+// removes (leaving boxes with no text). Allow that one element and its text-level HTML, but
+// nothing that can load a resource or run: no media, frames, scripts, or styles pointing at a
+// URL. (Mermaid's own "strict" security level has already sanitized the diagram source.)
+const DIAGRAM_FORBIDDEN_TAGS = ["img", "picture", "video", "audio", "source", "iframe", "object", "embed", "script", "link", "form", "input", "button"];
+
+function sanitizeDiagramSvg(svg: string): string {
+  const stripUrlStyles = (_node: Element, data: { attrName: string; attrValue: string; keepAttr: boolean }) => {
+    if (data.attrName === "style" && /url\s*\(|@import|expression\s*\(/i.test(data.attrValue)) {
+      data.keepAttr = false;
+    }
+  };
+  DOMPurify.addHook("uponSanitizeAttribute", stripUrlStyles);
+  try {
+    return DOMPurify.sanitize(svg, {
+      USE_PROFILES: { svg: true, svgFilters: true, html: true },
+      ADD_TAGS: ["foreignObject"],
+      HTML_INTEGRATION_POINTS: { foreignobject: true },
+      FORBID_TAGS: DIAGRAM_FORBIDDEN_TAGS,
+      FORBID_ATTR: ["srcset", "poster", "background"],
+    });
+  } finally {
+    DOMPurify.removeHook("uponSanitizeAttribute", stripUrlStyles);
   }
 }
 

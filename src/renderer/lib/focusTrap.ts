@@ -16,6 +16,9 @@ export class FocusTrap {
   private previousActiveElement: Element | null;
   private options: FocusTrapOptions;
   private keydownHandler: (e: KeyboardEvent) => void;
+  // Only the elements this trap hid, so deactivating restores exactly those and leaves any
+  // aria-hidden that the page (or another open trap) set for its own reasons.
+  private hiddenByTrap: Element[] = [];
 
   constructor(element: HTMLElement, options: FocusTrapOptions = {}) {
     this.element = element;
@@ -80,8 +83,9 @@ export class FocusTrap {
 
     // Hide other content from screen readers
     document.querySelectorAll('body > *:not(.modal-backdrop):not([role="dialog"])').forEach((el) => {
-      if (el !== this.element && !el.contains(this.element)) {
+      if (el !== this.element && !el.contains(this.element) && !el.hasAttribute('aria-hidden')) {
         el.setAttribute('aria-hidden', 'true');
+        this.hiddenByTrap.push(el);
       }
     });
   }
@@ -90,10 +94,9 @@ export class FocusTrap {
     // Remove keyboard listener
     this.element.removeEventListener('keydown', this.keydownHandler);
 
-    // Restore aria-hidden
-    document.querySelectorAll('[aria-hidden="true"]').forEach((el) => {
-      el.removeAttribute('aria-hidden');
-    });
+    // Restore aria-hidden on what this trap hid, and nothing else.
+    for (const el of this.hiddenByTrap) el.removeAttribute('aria-hidden');
+    this.hiddenByTrap = [];
 
     // Return focus to an explicit target if one was given, otherwise to whatever had focus
     // before the trap activated (e.g. the button that opened this modal/menu).
