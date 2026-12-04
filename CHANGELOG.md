@@ -4,6 +4,75 @@ All notable changes to this project will be documented in this file.
 
 The format is based on Keep a Changelog and this project uses semantic versioning.
 
+## [0.9.0] - 2026-12-04
+
+### Fixed
+
+- Note version history works in the desktop app again (`notes.listVersions` and
+  `notes.restoreVersion` were missing from the command allowlist).
+- Deleting a note that sits on a canvas no longer leaves a stale canvas draft
+  that blocked opening notes, locking, and closing. Failed canvas saves are
+  dropped and the canvas is reloaded from the branch.
+- Damaged canvas entries in a branch are repaired when the branch is read, and
+  the migrated default canvas keeps the same id on every read.
+- Unlocking no longer fails on a read-only or full drive just because the
+  manifest could not be rewritten.
+- Mermaid diagram labels are no longer stripped from rendered flowcharts.
+- PDF export keeps the printout until printing finishes instead of removing it
+  after two seconds, and strips inline styles and other resource-loading markup.
+- Closing a dialog no longer clears `aria-hidden` that other parts of the page
+  set; the focus trap restores only what it hid.
+- Adding a row from a database calendar saves its date immediately.
+- A refresh that finishes after the branch is locked no longer repopulates the
+  previous branch's notes, and settings changes that fail now show an error.
+- Ctrl/Cmd+K no longer opens the command palette over the attachments window.
+
+### Added
+
+- **Orphaned attachment data** in Settings → Branch → Diagnostics & Branch
+  Health: shows how many encrypted attachment files the branch no longer lists
+  (older than a day, not part of an upload in progress), and deletes them only
+  after you review the count and confirm. Nothing is removed automatically.
+
+### Security
+
+- Custom CSS validation now rejects raw line breaks inside strings, which could
+  hide an external `url()` from the check.
+- Links open only with `http`, `https`, or `mailto`, including update download
+  and announcement links.
+- Attachment chunks are authenticated with their position, count, and size
+  (`chunkFormat: 2`), so chunks can no longer be swapped or replayed. Existing
+  attachments are still read as before; branches written with this version store
+  new large attachments in a format older versions report as "saved by a newer
+  version of Driftleaf".
+
+### Changed
+
+- Large attachments are streamed: files over 4 MB are uploaded in pieces, saved
+  and exported chunk by chunk, and never held whole in memory. Images over 20 MB
+  show as attached files instead of inline previews, and attachments over 64 MB
+  are saved rather than opened in the app.
+- Failed chunked writes remove their partial files, and unlocking sweeps up
+  temporary attachment files older than 24 hours.
+- "Remove unused attachments" keeps attachments that only a saved note version
+  refers to.
+- Autosaves within 60 seconds share one history version, so a burst of saves
+  no longer uses up the retained versions.
+- Imports have limits: a total attachment budget per import, one stored copy of
+  an attachment that several notes share, no attachments from template archives,
+  a size cap on Markdown files, and a single manifest write per import.
+- Canvas, database, and template prompts and confirmations use in-app dialogs
+  instead of the system's `prompt`/`confirm`, with inline messages for empty,
+  too-long, or duplicate canvas names and the 100-canvas and 500-card limits.
+- Database views compute formula and rollup values once per change and cache
+  the filtered, sorted, grouped, and per-day row lists, so typing or changing
+  the calendar month no longer re-runs every formula.
+- The announcement check gives up after 15 seconds and ignores a feed larger
+  than 512 KB.
+- The folder list is an accessible tree with arrow-key, Home, and End navigation.
+- Canvas names are checked the same way (trimmed, UTF-16 length) everywhere, and
+  updating a canvas always requires the full canvas state.
+
 ## [0.8.5] - 2026-12-02
 
 ### Added

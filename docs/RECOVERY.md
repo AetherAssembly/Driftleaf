@@ -26,7 +26,8 @@ my-vault/
 │   │   └── <note-id>/
 │   │       └── <timestamp>-<version-id>.enc  encrypted previous note saves
 │   ├── attachments/
-│   │   └── <attachment-id>.enc  an encrypted image or file added to a note
+│   │   ├── <attachment-id>.enc  an encrypted image or file added to a note
+│   │   └── <attachment-id>.chunks/  a larger file, stored as numbered encrypted pieces
 │   └── <database-id>.db.enc  encrypted database header, schema, and rows
 ```
 
@@ -36,7 +37,9 @@ property definitions, formulas, rows, and saved views. The header allows databas
 index entries to be rebuilt if `manifest.enc` is missing or unreadable. Previous
 note saves are encrypted under `.driftleaf/history/`; the configured limit is
 set in **Settings → Data** (10 previous saves by default, configurable from 0
-to 100) and is applied the next time each note is saved. Note ciphertext uses
+to 100) and is applied the next time each note is saved. While you keep typing,
+Driftleaf keeps at most one saved version per minute, so autosave does not use up
+the limit within seconds; restoring a version always keeps the text it replaces. Note ciphertext uses
 opaque ID filenames under `.driftleaf/notes/`; folders are private branch
 organization and are not represented by named disk directories. Existing
 branches migrate their plaintext manifest and legacy note files on successful
@@ -142,7 +145,7 @@ Create a copy from **Settings → Diagnostics & Branch Health → Create backup*
 
 After copying, verify the backup from **Settings → Diagnostics & Branch Health → Choose backup folder**. Driftleaf checks the backup's key-check file, manifest, encrypted note files, and encrypted databases. Enter the passphrase if the backup uses one. Verification is read-only: it does not unlock the backup as the active branch, reconcile its files, or change it. For a full restore, copy the verified backup folder back to its intended location and open that folder in Driftleaf.
 
-The same Settings screen can run a health check on the currently open branch. It checks branch metadata, manifest consistency, encrypted note and database integrity, recoverable unindexed files, leftover temporary writes, and search-index coverage. It reports issues without attempting repairs. Unlock-time reconciliation repairs supported note manifest/file mismatches and, if the manifest is missing or unreadable, rebuilds database entries from encrypted headers. A database file missing from an otherwise valid manifest is reported as unindexed and is not automatically added.
+The same Settings screen can run a health check on the currently open branch. It checks branch metadata, manifest consistency, encrypted note and database integrity, recoverable unindexed files, leftover temporary writes, and search-index coverage. It reports issues without attempting repairs. Unlock-time reconciliation repairs supported note manifest/file mismatches and, if the manifest is missing or unreadable, rebuilds database entries from encrypted headers. If a repair cannot be saved (for example on a read-only or full drive), the branch still opens as long as it has a manifest file, and the repair is tried again at the next unlock. A database file missing from an otherwise valid manifest is reported as unindexed and is not automatically added.
 
 **Copy Diagnostics** in that screen copies the Driftleaf version, operating system and version, architecture, backend runtime, and active theme. On non-Windows systems, it also includes display-server and desktop/compositor fields. It does not include branch paths, note contents, or passphrases.
 
@@ -157,12 +160,28 @@ attachment can be at most 512 MB. Files larger than 4 MB are stored as encrypted
 4 MB chunks under an attachment-specific `.chunks/` directory. Smaller and
 legacy attachments remain stored as a single `<attachment-id>.enc` file.
 
+Each chunk is encrypted together with its attachment ID, its position, and the
+attachment's total chunk count and size. A chunk copied into another position
+or another attachment, a missing chunk, or a repeated one fails to decrypt and
+is reported as damage instead of producing a wrong file. Attachments saved by
+earlier versions use the older chunk format and are still read as before. A
+branch with a large attachment saved by this version needs this version or later
+on every computer that opens it; older versions report that the attachment was
+saved by a newer version of Driftleaf.
+
+Large files are handled in pieces: they are encrypted as they are added, and
+decrypted piece by piece when you save a copy or export the branch, so the whole
+file is never held in memory. Images over 20 MB appear in a note as an attached
+file rather than an inline preview, and files over 64 MB are saved with **Save a
+copy** instead of opening in the app.
+
 Removing the image or link from a note does not delete the attachment, and
 neither does deleting the note. **Diagnostics & Branch Health → Remove unused
 attachments** deletes attachments that no note refers to. It counts notes in
-Trash as still referring, never touches anything added in the last 24 hours,
-and refuses to run if any note cannot be read, because it could not then tell
-what is really unused.
+Trash, and older saved versions of a note, as still referring, so an earlier
+version still shows its images when you restore it. It never touches anything
+added in the last 24 hours, and refuses to run if any note cannot be read,
+because it could not then tell what is really unused.
 
 Use **Diagnostics & Branch Health → Manage attachments** to browse the
 attachments in a separate screen, preview supported images, and remove chosen
@@ -175,6 +194,21 @@ a placeholder where the attachment was. Restore that
 `.driftleaf/attachments/<id>.enc` file, or the matching
 `.driftleaf/attachments/<id>.chunks/` directory, from a backup to get it back.
 
+### Orphaned attachment data
+
+An interrupted upload, or a damaged branch record that was repaired, can leave
+encrypted attachment files that the branch no longer lists. **Diagnostics &
+Branch Health → Orphaned attachment data** shows how many there are and how much
+space they use. Driftleaf never deletes them on its own, because after a repair
+such a file can be the only copy of an attachment that was dropped from the list.
+**Review and delete…** shows the count and asks you to confirm before it
+permanently deletes them. If you recently recovered or repaired the branch, run
+the health check and keep a backup first. Files from the last 24 hours and
+uploads still in progress are never counted.
+
+At unlock, Driftleaf removes only half-written temporary files in the
+attachments folder that are more than 24 hours old.
+
 ## Getting Your Notes Out
 
 **Diagnostics & Branch Health → Export unencrypted copy** writes the whole
@@ -186,7 +220,9 @@ archive, and nothing inside needs Driftleaf to read it. **The export is not
 encrypted**, so keep it somewhere you trust.
 
 Use **Export open note to PDF…** in the command palette to open the system print
-dialog for a single note. Saving from that dialog produces an unencrypted PDF,
+dialog for a single note. The printout contains the note's text and structure
+(headings, lists, tables, code, and links); images, embedded media, math, and
+diagrams are not included. Saving from that dialog produces an unencrypted PDF,
 so handle it the same way as the plaintext branch export.
 
 ## Imported Databases

@@ -3,6 +3,9 @@
 // for rolling pre-release dev checkpoints (any version) and by the tag-triggered release
 // workflow (release.yml) to set the real release version before packaging — pass
 // --allow-same there, since the committed package.json may already match the tag.
+//
+// Not synced here: docs/packaging/aur/PKGBUILD and .SRCINFO. They reference the published
+// release's .deb and its checksum, so they are updated by hand after the release exists.
 import { readFile, writeFile } from "node:fs/promises";
 const version = process.argv[2];
 const allowSame = process.argv.includes("--allow-same");

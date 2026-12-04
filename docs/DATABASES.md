@@ -30,8 +30,8 @@ databases.
   hints are normalized where supported.
 - **ZIP:** imports `.md`, `.csv`, and `.json` entries and retains their
   archive-relative folder paths. Other entry types are ignored. To limit
-  resource use, each imported CSV or JSON file may be up to 20 MiB, and a ZIP
-  archive may contain up to 20,000 entries.
+  resource use, each imported Markdown, CSV, or JSON file may be up to 20 MiB,
+  and a ZIP archive may contain up to 20,000 entries.
 
 If an item cannot be imported, Driftleaf reports it as skipped while continuing
 with other selected files or archive entries.
@@ -49,7 +49,9 @@ become Markdown notes in the selected folder; checklist state, labels, archived
 and pinned status are retained as readable note content. Available attachments
 are encrypted into the branch. Trashed notes are skipped and reported. Individual
 Keep JSON files can be imported, but importing the Takeout ZIP is required to
-include their attachments.
+include their attachments. A file that several notes refer to is stored once, and
+one import can add at most 2 GiB of attachments; anything past that is skipped
+and reported. Template archives never import attachments.
 
 ## Properties
 

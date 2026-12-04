@@ -186,7 +186,7 @@ See [docs/UPDATES.md](UPDATES.md) for updater status.
 ### Versioning during development
 
 ```sh
-node scripts/tauri/version.mjs 0.8.2
+node scripts/tauri/version.mjs <version>   # any version above the current one, e.g. 0.8.6
 ```
 
 Syncs `package.json`/`package-lock.json`/`src-tauri/tauri.conf.json`/`Cargo.toml`/
@@ -195,6 +195,37 @@ creating a commit or tag — useful for rolling development checkpoints between 
 Add the checkpoint's changes to `[Unreleased]` in `CHANGELOG.md` and the RPM spec's own
 changelog. The tag-triggered `release.yml` workflow uses the same script (with
 `--allow-same`) to set the real release version before packaging.
+
+The script does **not** touch the Arch package files in `docs/packaging/aur/`
+(`PKGBUILD` and `.SRCINFO`). They point at the published `.deb` and carry its checksum, so
+update them by hand after a release's assets exist, not at version-bump time.
+
+### Adding a backend command
+
+A command the renderer calls must exist in three places: the Rust handler in
+`crates/driftleaf-core/src/service.rs`, the bridge entry in
+`src/tauri-bridge/index.ts`, and the method name in **both**
+`src-tauri/public-methods.json` and `sidecar/public-methods.json` (the two lists
+must be identical). Anything missing from the lists is rejected at runtime. The
+Node reference service (`src/main/service.ts`) should gain the same method so the
+web harness and interop tests keep working. `npm test` checks that every bridge
+call is allowlisted, that the lists agree, and that each entry has a Rust handler.
+
+### Continuous integration and releases
+
+`ci.yml` runs lint, `npm test`, `npm run test:rust-compat`, and a build on every
+supported platform, plus the desktop shell's Rust tests on Linux; it runs for pull
+requests and for pushes to `main` and `development`, and a newer push cancels an
+older run on the same branch. `security-audit.yml` runs `npm audit` and `cargo
+audit` on a schedule and for pull requests. Dependabot proposes updates for npm,
+both Cargo crates, and GitHub Actions. Workflow actions are pinned to commit SHAs
+with the version in a trailing comment; Dependabot keeps the pins current.
+
+`release.yml` runs lint, typecheck, `npm test`, and `npm run test:rust-compat`
+first and creates nothing unless they pass. Each job has only the permissions it
+needs, and the release is published only after every platform has built. To release,
+push a `vX.Y.Z` (or `vX.Y.Z-beta.N`) tag, or start the workflow by hand and enter
+the tag.
 
 On Linux, if a built app's window opens but stays blank (GBM/DMA-BUF buffer allocation
 failures in the terminal output — a known WebKitGTK compositing gap with some GPU drivers,

@@ -48,4 +48,4 @@ module.exports = defineConfig([{
         "no-control-regex": "off",
         "react-hooks/set-state-in-effect": "off",
     },
-}, globalIgnores(["**/dist", "**/dist-electron", "**/release", "**/node_modules"])]);
+}, globalIgnores(["**/dist", "**/release", "**/node_modules"])]);

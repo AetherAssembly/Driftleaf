@@ -24,9 +24,14 @@ content. On disk, encrypted notes and attachments use opaque filenames rather
 than their titles.
 
 Images and files added to a note are encrypted the same way and stored beside
-the notes. The editor displays only images that are attachments in the branch;
-it never loads an image from a web address, so opening a note cannot make a
-network request.
+the notes. Large files (up to 512 MB) are split into 4 MB encrypted chunks, and
+each chunk is authenticated together with its attachment, position, and the
+attachment's total size, so chunks cannot be swapped, repeated, or dropped
+unnoticed. They are encrypted and decrypted piece by piece, so a large file is
+never held whole in memory. The editor displays only images that are attachments
+in the branch; it never loads an image from a web address, so opening a note
+cannot make a network request. Links in a note open in your browser or mail
+program only when they use `http`, `https`, or `mailto`.
 
 Deleting a note or database moves it to Trash for the configurable retention
 period in **Settings → Data** (30 days by default). It stays encrypted on disk
@@ -34,6 +39,8 @@ during that time and is removed afterwards, or sooner if you empty Trash.
 
 Each note keeps the configured number of previous encrypted saves (10 by
 default), which can be reviewed and restored from the editor's History button.
+Saves made while you are still typing are merged: at most one version is kept per
+minute, so autosave does not use up the limit within seconds.
 Database files include an encrypted metadata header so their index entries can
 be rebuilt if `manifest.enc` is lost or damaged.
 
@@ -103,7 +110,8 @@ links in the editor and connect notes in the graph. A folder path can
 distinguish notes with duplicate titles, as in `[[Projects/Driftleaf]]`;
 unresolved or ambiguous links remain ordinary text.
 Markdown files import as notes; Evernote ENEX and Google Keep Takeout exports
-preserve note content and store embedded resources as encrypted attachments.
+preserve note content and store embedded resources as encrypted attachments,
+within the import limits listed in [Databases](DATABASES.md#import-a-database).
 See [Mermaid diagram examples](EXAMPLES.md#mermaid-diagram-examples) for
 flowchart, sequence, state, class, Gantt, pie, and mind-map samples.
 
@@ -118,7 +126,7 @@ encrypted in the branch. CSV and JSON imports become Driftleaf databases; see
 [Databases](DATABASES.md) for supported formats and their limitations.
 
 Canvas is a spatial view of references to notes and database views. A branch
-can contain multiple named canvases, with up to 500 cards per canvas. Its cards
+can contain up to 100 named canvases, with up to 500 cards per canvas. Its cards
 do not duplicate or replace the underlying content, and removing a card does
 not delete its target.
 

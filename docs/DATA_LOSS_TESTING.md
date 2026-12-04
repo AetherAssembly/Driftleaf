@@ -18,6 +18,12 @@ rebuilt from each database file's encrypted metadata header. A database file
 omitted from an otherwise valid manifest is still reported as unindexed and
 is not automatically restored.
 
+Large attachments are stored in encrypted chunks that are each bound to their
+attachment and position, so a missing, repeated, or swapped chunk is reported as
+damage. A write that fails partway removes its partial files, and attachment
+data that the branch no longer lists is never deleted automatically: you can
+review it and delete it yourself in **Diagnostics & Branch Health**.
+
 These safeguards cannot recover a forgotten passphrase or missing encrypted
 metadata. Backups are the reliable way to protect against device failure,
 deletion, or damage to important branch files. A full branch backup includes the

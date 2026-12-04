@@ -91,7 +91,7 @@ Driftleaf works great with screen readers and keyboard-only navigation:
 
 ### Importing Notes and Databases
 
-Use **+ Database** to create an editable database in the current folder, or use **Import** to bring in Markdown notes (`.md`), database files (`.csv` or `.json`), ZIP exports containing these files, Google Keep Takeout ZIPs, or Evernote exports (`.enex`). CSV and database JSON imports become encrypted Driftleaf databases with a table view; ZIP folder paths are preserved. ENEX imports preserve note HTML and import embedded resources as encrypted attachments. Google Keep imports preserve checklists and labels and encrypt available attachments. Notion exports commonly include CSV database files alongside Markdown pages.
+Use **+ Database** to create an editable database in the current folder, or use **Import** to bring in Markdown notes (`.md`), database files (`.csv` or `.json`), ZIP exports containing these files, Google Keep Takeout ZIPs, or Evernote exports (`.enex`). CSV and database JSON imports become encrypted Driftleaf databases with a table view; ZIP folder paths are preserved. ENEX imports preserve note HTML and import embedded resources as encrypted attachments. Google Keep imports preserve checklists and labels and encrypt available attachments. Imports have size limits (for example 20 MiB per Markdown, CSV, or JSON file, and 2 GiB of attachments per import); see [docs/DATABASES.md](docs/DATABASES.md#import-a-database). Notion exports commonly include CSV database files alongside Markdown pages.
 
 Databases can have saved Table, Board, and Calendar views, with sorting,
 grouping, text filters, and a selected date property. View settings are stored
@@ -143,8 +143,9 @@ Driftleaf has no built-in sync and no mobile app. If you keep a branch in Syncth
 **Settings → Branch → Diagnostics & Branch Health → Export unencrypted copy** creates a dated `.zip` containing every note as Markdown, every database as CSV and JSON, and every attachment as an ordinary file. The archive can be opened with standard ZIP tools; it is not encrypted.
 
 To export one open note, use **Export open note to PDF…** from the
-Ctrl/Cmd+K command palette. The note is rendered and opened in the system print
-dialog, where you can save it as a PDF.
+Ctrl/Cmd+K command palette. The note's text and structure (headings, lists, tables, code,
+links) are rendered and opened in the system print dialog, where you can save it
+as a PDF. Images, embedded media, math, and diagrams are not included.
 
 ### Backing Up Your Branch
 

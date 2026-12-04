@@ -17,10 +17,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           registry-url: https://npm.pkg.github.com
@@ -35,3 +35,26 @@ jobs:
 
       - name: Audit dependencies
         run: npm audit --audit-level=high
+
+  # RustSec advisories for the two Cargo lockfiles: the core that handles every note, and
+  # the desktop shell. Vulnerabilities fail the job; unmaintained/yanked notices are shown
+  # as warnings without failing it.
+  cargo-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+
+      - name: Audit driftleaf-core
+        run: cargo audit --file crates/driftleaf-core/Cargo.lock
+
+      - name: Audit desktop shell
+        run: cargo audit --file src-tauri/Cargo.lock

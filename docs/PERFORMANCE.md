@@ -60,5 +60,18 @@ implementation (`src/main/search.ts`) when a benchmark or test invokes it. The
 Tauri desktop app uses the Rust search backend; these Node timings do not describe
 its performance.
 
+## Large files and databases
+
+Attachments are encrypted and decrypted in 4 MB pieces, so adding, saving a copy
+of, or exporting a large file uses a small, fixed amount of memory rather than
+memory proportional to the file. To keep the editor responsive, images over 20 MB
+are shown as attached files instead of inline previews, and files over 64 MB are
+saved with **Save a copy** instead of being opened in the app. No timings are
+published for these paths; they depend on the drive as well as the processor.
+
+Database views calculate formula and rollup values once whenever the data
+changes, then reuse them for sorting, filtering, grouping, and the board and
+calendar layouts, instead of recalculating while you type in other fields.
+
 For related details, see [How Driftleaf Keeps Your Data](ARCHITECTURE.md) and
 [Branch Recovery](RECOVERY.md).

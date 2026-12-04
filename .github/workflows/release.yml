@@ -11,20 +11,64 @@ on:
         required: true
         type: string
 
+# Read-only by default; each job that has to write to the release asks for it itself.
+# (Nothing here publishes a package, so packages is read-only everywhere: it is only used to
+# install @aetherAssembly packages from the GitHub registry.)
 permissions:
-  contents: write
-  packages: write
+  contents: read
+  packages: read
+
+# One release run per tag. A second run for the same tag waits instead of racing the first
+# one's draft release and uploads, and is never cancelled half-way through publishing.
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
+  # Nothing is built, uploaded, or published unless the same checks CI runs pass on the
+  # commit being released.
+  test:
+    name: Test before release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+          registry-url: https://npm.pkg.github.com
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - name: Install
+        run: npm ci
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run test:rust-compat
+
   create-release:
     name: Create draft release
+    needs: test
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       is_beta: ${{ steps.channel.outputs.is_beta }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Extract tag name
         id: tag
@@ -52,14 +96,16 @@ jobs:
       - name: Create draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+          IS_BETA: ${{ steps.channel.outputs.is_beta }}
         run: |
           PRERELEASE_FLAG=""
-          if [[ "${{ steps.channel.outputs.is_beta }}" == "true" ]]; then
+          if [[ "$IS_BETA" == "true" ]]; then
             PRERELEASE_FLAG="--prerelease"
           fi
-          gh release create "${{ steps.tag.outputs.tag }}" \
+          gh release create "$RELEASE_TAG" \
             --draft \
-            --title "Driftleaf ${{ steps.tag.outputs.tag }}" \
+            --title "Driftleaf $RELEASE_TAG" \
             --notes "Release in progress..." \
             $PRERELEASE_FLAG
 
@@ -67,6 +113,10 @@ jobs:
     name: Build & upload (${{ matrix.os }})
     needs: create-release
     runs-on: ${{ matrix.os }}
+    # Uploads the built files to the draft release.
+    permissions:
+      contents: write
+      packages: read
     strategy:
       fail-fast: false
       matrix:
@@ -87,10 +137,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
@@ -98,7 +148,9 @@ jobs:
           registry-url: https://npm.pkg.github.com
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
 
       - name: Linux dependencies
         if: runner.os == 'Linux'
@@ -210,11 +262,15 @@ jobs:
   publish-release:
     name: Publish release
     needs: [create-release, build]
-    if: always() && !failure() && !cancelled()
+    # Only when every platform built. (`always() && !failure()` would also run when an
+    # earlier job was skipped, and publish a release nothing was built for.)
+    if: needs.build.result == 'success'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
@@ -262,11 +318,12 @@ jobs:
           fi
 
       - name: Build release notes
+        env:
+          TAG: ${{ needs.create-release.outputs.tag }}
+          IS_BETA: ${{ needs.create-release.outputs.is_beta }}
         run: |
-          TAG="${{ needs.create-release.outputs.tag }}"
           VER="${TAG#v}"
           PREV_TAG=$(git tag --sort=-v:refname | grep -v "^${TAG}$" | head -1 || true)
-          IS_BETA="${{ needs.create-release.outputs.is_beta }}"
           export TAG VER PREV_TAG IS_BETA
           python3 << 'PYEOF'
           import os, re, hashlib, glob
@@ -401,12 +458,16 @@ jobs:
       - name: Publish release with notes
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # The tag the draft was created for. (GITHUB_REF is a branch, not a tag, when the
+          # workflow is started by hand with workflow_dispatch.)
+          TAG: ${{ needs.create-release.outputs.tag }}
+          IS_BETA: ${{ needs.create-release.outputs.is_beta }}
         run: |
           PRERELEASE_FLAG=""
-          if [[ "${{ needs.create-release.outputs.is_beta }}" == "true" ]]; then
+          if [[ "$IS_BETA" == "true" ]]; then
             PRERELEASE_FLAG="--prerelease"
           fi
-          gh release edit "${GITHUB_REF#refs/tags/}" \
+          gh release edit "$TAG" \
             --notes-file release-body.md \
             --draft=false \
             $PRERELEASE_FLAG

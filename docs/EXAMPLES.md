@@ -66,7 +66,9 @@ branches. For privacy it runs under a few rules:
 
 - Maximum 64 KB.
 - `@import`, `url(...)`, `image-set(...)`, and backslash escapes are blocked,
-  so no external fonts, images, or network requests.
+  so no external fonts, images, or network requests. A line break inside a quoted
+  string is also refused, because it would end the string and could hide one of
+  those from the check.
 - It is injected into the app UI, not into exported or printed notes.
 
 Selectors occasionally change between versions, so treat these recipes as

@@ -3,7 +3,7 @@
 %global debug_package %{nil}
 
 Name:           driftleaf
-Version:        0.8.5
+Version:        0.9.0
 Release:        1%{?dist}
 Summary:        A local-first encrypted notes, graph, and database app
 License:        AGPL-3.0-or-later
@@ -84,6 +84,20 @@ install -Dm644 %{_builddir}/LICENSE %{buildroot}%{_datadir}/licenses/%{name}/LIC
 %{_datadir}/icons/hicolor/256x256@2/apps/driftleaf.png
 
 %changelog
+* Fri Dec 04 2026 AetherAssembly <support@aetherassembly.org> - 0.9.0-1
+- Fix note version history in the desktop app, and keep at most one version
+  per minute so autosaves no longer use up the retained versions.
+- Authenticate attachment chunks, stream large attachments in pieces instead
+  of holding them in memory, and add a Diagnostics tool to review and delete
+  orphaned attachment data.
+- Limit import size, store shared Google Keep attachments once, and stop
+  failed or interrupted writes from leaving partial files behind.
+- Fix canvas drafts that blocked opening notes and locking after a note was
+  deleted, and repair damaged canvas entries.
+- Harden custom CSS validation and open only http, https, and mailto links.
+- Replace native prompt and confirm dialogs with in-app dialogs, speed up
+  database views, and fix Mermaid labels, PDF export, and focus handling.
+
 * Wed Dec 02 2026 AetherAssembly <support@aetherassembly.org> - 0.8.5-1
 - Add Evernote ENEX and Google Keep Takeout note imports.
 - Add encrypted chunked attachments up to 512 MB and PDF export for the open
