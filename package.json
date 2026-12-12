@@ -1,6 +1,6 @@
 {
   "name": "driftleaf",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "So your thoughts don't drift. A local-first, encrypted-by-default notes app.",
   "private": true,
   "license": "AGPL-3.0-or-later",
@@ -39,7 +39,7 @@
     "@tauri-apps/plugin-dialog": "^2.9.0",
     "adm-zip": "^0.6.0",
     "codemirror": "^6.0.2",
-    "dompurify": "^3.4.18",
+    "dompurify": "^3.5.1",
     "fast-xml-parser": "^5.12.1",
     "katex": "^0.19.1",
     "marked": "^18.3.0",
@@ -58,13 +58,13 @@
     "@types/react-dom": "^19.3.0",
     "@typescript-eslint/eslint-plugin": "^8.72.0",
     "@typescript-eslint/parser": "^8.72.0",
-    "@vitejs/plugin-react": "^6.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
     "eslint": "^10.16.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "globals": "^17.15.0",
-    "prettier": "^3.10.1",
+    "prettier": "^3.10.2",
     "typescript": "^6.0.3",
-    "vite": "^8.4.0"
+    "vite": "^8.4.1"
   },
   "overrides": {
     "brace-expansion@^1.1.7": "1.1.21"
