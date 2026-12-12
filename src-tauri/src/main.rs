@@ -676,7 +676,7 @@ fn main() {
     // reqwest is built with "rustls-no-provider", so every reqwest::Client (release
     // discovery in updates.rs, the announcement fetch in announcements.rs) panics on first
     // TLS use unless a default crypto provider is installed before either ever runs.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())

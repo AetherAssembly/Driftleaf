@@ -1,6 +1,6 @@
 [package]
 name = "driftleaf"
-version = "0.9.0"
+version = "0.9.1"
 description = "So your thoughts don't drift. A local-first, encrypted-by-default notes app."
 authors = ["AetherAssembly"]
 edition = "2021"
@@ -23,8 +23,9 @@ tauri-plugin-opener = "2"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
 # reqwest's "rustls-no-provider" means nothing installs a default crypto provider on its
 # own — every reqwest::Client (release discovery, announcement fetch) panics on first TLS
-# use without this. "ring" is already in the dependency tree via rustls itself.
-rustls = { version = "0.23", default-features = false, features = ["ring"] }
+# use without this. aws-lc-rs is rustls's own default provider; its "ring" one is deprecated
+# because it has no post-quantum key exchange, which "prefer-post-quantum" offers first.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"] }
 semver = "1"
 driftleaf-core = { path = "../crates/driftleaf-core" }
 
