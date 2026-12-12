@@ -3,7 +3,7 @@
 %global debug_package %{nil}
 
 Name:           driftleaf
-Version:        0.9.0
+Version:        0.9.1
 Release:        1%{?dist}
 Summary:        A local-first encrypted notes, graph, and database app
 License:        AGPL-3.0-or-later
@@ -84,6 +84,18 @@ install -Dm644 %{_builddir}/LICENSE %{buildroot}%{_datadir}/licenses/%{name}/LIC
 %{_datadir}/icons/hicolor/256x256@2/apps/driftleaf.png
 
 %changelog
+* Fri Dec 11 2026 AetherAssembly <support@aetherassembly.org> - 0.9.1-1
+- Update serde_json to fix three upstream security advisories, including a
+  stack overflow when parsing untrusted JSON.
+- Update the AES-GCM and scrypt encryption libraries; the branch format is
+  unchanged and existing branches open as before.
+- Make Mermaid diagrams follow the light or dark theme, so lines and arrows are
+  visible on dark backgrounds.
+- Use rustls's default aws-lc-rs provider for HTTPS, with post-quantum key
+  exchange where the server supports it.
+- Reduce the size of the bundled interface files by about 1 MB.
+- Update rustls, zip, DOMPurify, and other dependencies.
+
 * Fri Dec 04 2026 AetherAssembly <support@aetherassembly.org> - 0.9.0-1
 - Fix note version history in the desktop app, and keep at most one version
   per minute so autosaves no longer use up the retained versions.
