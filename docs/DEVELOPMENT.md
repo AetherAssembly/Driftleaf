@@ -186,7 +186,7 @@ See [docs/UPDATES.md](UPDATES.md) for updater status.
 ### Versioning during development
 
 ```sh
-node scripts/tauri/version.mjs <version>   # any version above the current one, e.g. 0.8.6
+node scripts/tauri/version.mjs <version>   # any version above the current one, e.g. 0.9.2
 ```
 
 Syncs `package.json`/`package-lock.json`/`src-tauri/tauri.conf.json`/`Cargo.toml`/
