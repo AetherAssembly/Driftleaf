@@ -8,7 +8,7 @@
 // sidecar/index.mjs exactly the way src-tauri/src/main.rs does and answers the same command
 // names the Tauri bridge (src/tauri-bridge/index.ts) invokes, plus a script that installs a
 // minimal `window.__TAURI_INTERNALS__` so that bridge loads unmodified. It also starts Vite
-// with DRIFTLEAF_WEB_HARNESS set, which makes vite.config.ts inject that script.
+// with DRIFTLEAF_WEB_HARNESS set, which makes vite.config.mts inject that script.
 //
 // What it is not: a security boundary or a supported way to run Driftleaf. Native dialogs
 // are replaced by fixed paths inside a throwaway directory, extensions and updates are

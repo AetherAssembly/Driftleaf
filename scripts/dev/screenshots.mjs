@@ -247,13 +247,16 @@ try {
       "",
     ].join("\\n"));
     const tasks = await api.databases.create("Chapters", "Projects/Field guide");
-    await api.canvas.update([
+    // An update replaces the whole canvas state, so fill in the default canvas and send it back.
+    const canvasState = await api.canvas.read();
+    canvasState.canvases[0].items = [
       { id: crypto.randomUUID(), kind: "note", targetId: outline.id, x: 60, y: 50 },
       { id: crypto.randomUUID(), kind: "database", targetId: tasks.id, x: 420, y: 90 },
       ...(await api.notes.list())
         .filter((note) => ["Research log", "The Overstory", "2026-11-12"].includes(note.title))
         .map((note, index) => ({ id: crypto.randomUUID(), kind: "note", targetId: note.id, x: 120 + index * 330, y: 300 + (index % 2) * 60 })),
-    ]);
+    ];
+    await api.canvas.update(canvasState);
     // The page is about to be reloaded; the backend session would otherwise stay unlocked.
     await api.vault.lock();
   `);
