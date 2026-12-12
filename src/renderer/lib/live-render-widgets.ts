@@ -37,6 +37,8 @@ export class MathWidget extends WidgetType {
 }
 
 export class MermaidWidget extends WidgetType {
+  private readonly stopWatching = new WeakMap<HTMLElement, () => void>();
+
   constructor(private readonly source: string) {
     super();
   }
@@ -49,17 +51,64 @@ export class MermaidWidget extends WidgetType {
     const element = document.createElement("div");
     element.className = "cm-mermaid cm-mermaid--pending";
     element.textContent = "Rendering diagram…";
-    void loadMermaid()
-      .then(async (mermaid) => {
-        const id = `driftleaf-mermaid-${++mermaidRenderId}`;
-        const { svg } = await mermaid.render(id, this.source);
-        element.classList.remove("cm-mermaid--pending");
-        element.innerHTML = sanitizeDiagramSvg(svg);
-        view.requestMeasure();
-      })
-      .catch((error: unknown) => showDiagramError(element, error));
+    let latestDraw = 0;
+    const draw = () => {
+      const current = ++latestDraw;
+      void loadMermaid()
+        .then(async (mermaid) => {
+          applyDiagramTheme(mermaid);
+          const id = `driftleaf-mermaid-${++mermaidRenderId}`;
+          const { svg } = await mermaid.render(id, this.source);
+          if (current !== latestDraw) return; // the theme changed again while this was drawing
+          element.classList.remove("cm-mermaid--pending", "cm-mermaid--error");
+          element.innerHTML = sanitizeDiagramSvg(svg);
+          view.requestMeasure();
+        })
+        .catch((error: unknown) => {
+          if (current === latestDraw) showDiagramError(element, error);
+        });
+    };
+    draw();
+    this.stopWatching.set(element, onDiagramThemeChange(draw));
     return element;
   }
+
+  destroy(element: HTMLElement): void {
+    this.stopWatching.get(element)?.();
+    this.stopWatching.delete(element);
+  }
+}
+
+// Mermaid bakes its colours into each SVG, so a diagram has to be redrawn to follow the app's
+// theme. applyTheme() in App.tsx sets the root's color-scheme for every theme, named ones too.
+type DiagramTheme = "default" | "dark";
+
+function diagramTheme(): DiagramTheme {
+  return document.documentElement.style.colorScheme === "dark" ? "dark" : "default";
+}
+
+const diagramRedraws = new Set<() => void>();
+let themeObserver: MutationObserver | null = null;
+
+/** Calls `redraw` when the app switches between light and dark; returns a function to stop. */
+function onDiagramThemeChange(redraw: () => void): () => void {
+  diagramRedraws.add(redraw);
+  if (!themeObserver) {
+    let lastTheme = diagramTheme();
+    themeObserver = new MutationObserver(() => {
+      const theme = diagramTheme();
+      if (theme === lastTheme) return;
+      lastTheme = theme;
+      for (const run of [...diagramRedraws]) run();
+    });
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
+  }
+  return () => {
+    diagramRedraws.delete(redraw);
+    if (diagramRedraws.size > 0) return;
+    themeObserver?.disconnect();
+    themeObserver = null;
+  };
 }
 
 // Mermaid draws most node labels as HTML inside <foreignObject>, which DOMPurify's SVG profile
@@ -89,14 +138,21 @@ function sanitizeDiagramSvg(svg: string): string {
 }
 
 let mermaidRenderId = 0;
-let mermaidModulePromise: Promise<typeof import("mermaid").default> | null = null;
+type Mermaid = typeof import("mermaid").default;
+let mermaidModulePromise: Promise<Mermaid> | null = null;
+let mermaidTheme: DiagramTheme | null = null;
 
-function loadMermaid(): Promise<typeof import("mermaid").default> {
-  mermaidModulePromise ??= import("mermaid").then(({ default: mermaid }) => {
-    mermaid.initialize({ startOnLoad: false, securityLevel: "strict", suppressErrorRendering: true });
-    return mermaid;
-  });
+function loadMermaid(): Promise<Mermaid> {
+  mermaidModulePromise ??= import("mermaid").then(({ default: mermaid }) => mermaid);
   return mermaidModulePromise;
+}
+
+/** (Re)configures Mermaid when the theme differs from the one it was last set up with. */
+function applyDiagramTheme(mermaid: Mermaid): void {
+  const theme = diagramTheme();
+  if (theme === mermaidTheme) return;
+  mermaid.initialize({ startOnLoad: false, securityLevel: "strict", suppressErrorRendering: true, theme });
+  mermaidTheme = theme;
 }
 
 function showDiagramError(element: HTMLElement, error: unknown): void {
