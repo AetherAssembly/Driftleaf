@@ -19,7 +19,7 @@
       - any-glob-to-any-file:
           - "src/renderer/**"
           - "src/tauri-bridge/**"
-          - "vite.config.ts"
+          - "vite.config.mts"
 
 "area: vault":
   - changed-files:
