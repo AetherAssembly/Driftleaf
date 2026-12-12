@@ -583,7 +583,7 @@ impl Branch {
                                     continue;
                                 }
                             };
-                            let hash = format!("{:x}", Md5::digest(&data));
+                            let hash = hex::encode(Md5::digest(&data));
                             let attachment =
                                 if let Some(existing) = imported_resources.get(&hash) {
                                     existing.clone()

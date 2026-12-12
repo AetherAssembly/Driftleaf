@@ -1,7 +1,7 @@
 //! Branch-format primitives. The application remains on the reference backend
 //! until the full storage and fault-recovery compatibility suite is satisfied.
 use aes_gcm::{
-    aead::{rand_core::RngCore, AeadInPlace, KeyInit, OsRng},
+    aead::{common::getrandom, AeadInOut, KeyInit},
     Aes256Gcm, Nonce, Tag,
 };
 use serde_json::{json, Value};
@@ -16,9 +16,15 @@ pub type Key = Zeroizing<[u8; 32]>;
 
 pub(crate) const DRIFTLEAF_DIR: &str = ".driftleaf";
 
+// Fills `bytes` from the operating system's CSPRNG. Panics if it is unavailable: carrying on
+// would mean predictable nonces and salts.
+fn fill_random(bytes: &mut [u8]) {
+    getrandom::fill(bytes).expect("operating system random number generator failed");
+}
+
 pub(crate) fn random_hex(bytes_len: usize) -> String {
     let mut bytes = vec![0u8; bytes_len];
-    OsRng.fill_bytes(&mut bytes);
+    fill_random(&mut bytes);
     hex::encode(bytes)
 }
 
@@ -31,7 +37,7 @@ pub(crate) fn valid_id(id: &str) -> bool {
 // `crypto.randomUUID()` well enough to satisfy `valid_id` and look like a real note ID.
 pub(crate) fn random_uuid_v4() -> String {
     let mut bytes = [0u8; 16];
-    OsRng.fill_bytes(&mut bytes);
+    fill_random(&mut bytes);
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     let hex = hex::encode(bytes);
@@ -313,7 +319,7 @@ pub fn derive_key(passphrase: &str, salt: &[u8]) -> Result<Key, String> {
     if salt.len() != 16 {
         return Err("Invalid branch salt".into());
     }
-    let parameters = scrypt::Params::new(17, 8, 1, 32).map_err(|e| e.to_string())?;
+    let parameters = scrypt::Params::new(17, 8, 1).map_err(|e| e.to_string())?;
     let mut key = Zeroizing::new([0u8; 32]);
     scrypt::scrypt(passphrase.as_bytes(), salt, &parameters, key.as_mut())
         .map_err(|e| e.to_string())?;
@@ -329,11 +335,11 @@ pub fn encrypt(plaintext: &[u8], key: &Key) -> Result<Vec<u8>, String> {
 /// reader must supply the identical bytes or authentication fails.
 pub fn encrypt_with_aad(plaintext: &[u8], key: &Key, aad: &[u8]) -> Result<Vec<u8>, String> {
     let mut nonce = [0u8; 12];
-    OsRng.fill_bytes(&mut nonce);
+    fill_random(&mut nonce);
     let cipher = Aes256Gcm::new_from_slice(key.as_ref()).map_err(|_| "Invalid key")?;
     let mut ciphertext = plaintext.to_vec();
     let tag = cipher
-        .encrypt_in_place_detached(Nonce::from_slice(&nonce), aad, &mut ciphertext)
+        .encrypt_inout_detached(&Nonce::from(nonce), aad, ciphertext.as_mut_slice().into())
         .map_err(|_| "Encryption failed")?;
     let mut packed = Vec::with_capacity(28 + ciphertext.len());
     packed.extend_from_slice(&nonce);
@@ -351,14 +357,11 @@ pub fn decrypt_with_aad(packed: &[u8], key: &Key, aad: &[u8]) -> Result<Zeroizin
         return Err("Encrypted file is truncated".into());
     }
     let cipher = Aes256Gcm::new_from_slice(key.as_ref()).map_err(|_| "Invalid key")?;
+    let nonce = <&Nonce<_>>::try_from(&packed[..12]).map_err(|_| "Encrypted file is truncated")?;
+    let tag = <&Tag>::try_from(&packed[12..28]).map_err(|_| "Encrypted file is truncated")?;
     let mut plaintext = Zeroizing::new(packed[28..].to_vec());
     cipher
-        .decrypt_in_place_detached(
-            Nonce::from_slice(&packed[..12]),
-            aad,
-            &mut plaintext,
-            Tag::from_slice(&packed[12..28]),
-        )
+        .decrypt_inout_detached(nonce, aad, plaintext.as_mut_slice().into(), tag)
         .map_err(|_| "Encrypted file authentication failed")?;
     Ok(plaintext)
 }
