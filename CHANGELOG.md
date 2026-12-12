@@ -4,6 +4,38 @@ All notable changes to this project will be documented in this file.
 
 The format is based on Keep a Changelog and this project uses semantic versioning.
 
+## [0.9.1] - 2026-12-11
+
+### Fixed
+
+- Mermaid diagrams follow the app's light or dark theme, so lines and arrows are
+  visible on dark backgrounds. Open diagrams redraw when the theme changes.
+- The UI smoke test (`npm run test:ui`) works again; it still sent canvases in the
+  format used before 0.9.0.
+
+### Security
+
+- Updated `serde_json` from 1.0.154 to 1.0.157, which fixes three upstream
+  advisories: a stack overflow when parsing untrusted JSON (RUSTSEC-2026-0650),
+  skipped validation of raw JSON values (RUSTSEC-2026-0649), and error messages
+  that were not valid UTF-8 (RUSTSEC-2026-0659).
+- Updated `minimatch` to 11.0.12, which fixes a matcher-cache poisoning advisory.
+  Only the lint tooling uses it; it is not part of the app.
+
+### Changed
+
+- Updated the encryption libraries: `aes-gcm` 0.11, `aes` 0.9, and `scrypt` 0.12.
+  The branch format and key-derivation settings are unchanged, so existing
+  branches open as before and stay readable by 0.9.0.
+- HTTPS connections (update checks, announcements, and community downloads) now
+  use `rustls`'s default `aws-lc-rs` provider instead of the deprecated `ring`
+  one, and prefer post-quantum key exchange when the server supports it.
+- The bundled interface files are about 1 MB smaller and roughly half as many:
+  math fonts ship only as WOFF2, and diagrams share the app's copy of KaTeX
+  instead of bundling an older second one.
+- Updated other dependencies: `rustls` 0.23.48, `zip` 9.9.0, `base64` 0.23,
+  `md-5` 0.11, `DOMPurify 3.5.1`, `Vite` 8.4.2, `@vitejs/plugin-react` 6.3.1,`Prettier` 3.10.2, `typescript-eslint/eslint-plugin` 8.75.0, `typescript-eslint/parser` 8.75.0, and `marked` 18.4.1.
+
 ## [0.9.0] - 2026-12-04
 
 ### Fixed
