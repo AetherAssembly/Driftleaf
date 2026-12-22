@@ -292,7 +292,7 @@ jobs:
         run: |
           echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
           echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37" "build-tools;36.0.0" > /dev/null
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;36.0.0" > /dev/null
 
       - name: Install
         run: npm ci
@@ -343,10 +343,12 @@ jobs:
 
   publish-release:
     name: Publish release
-    needs: [create-release, build]
-    # Only when every platform built. (`always() && !failure()` would also run when an
-    # earlier job was skipped, and publish a release nothing was built for.)
-    if: needs.build.result == 'success'
+    needs: [create-release, build, build-android]
+    # Only when every desktop platform built. (`always() && !failure()` would also run when an
+    # earlier job was skipped, and publish a release nothing was built for.) It waits for the
+    # Android job so the APK is in the notes, but a failed Android build does not hold back the
+    # desktop release: the APK row is simply left out.
+    if: always() && needs.build.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -435,6 +437,18 @@ jobs:
           security = subsection(section, 'Security')
           compatibility = subsection(section, 'Compatibility')
 
+          # Relative links in CHANGELOG.md (docs/SYNC.md#...) only work inside the repository;
+          # point them at the tagged files so they work on the release page.
+          def absolute_links(text):
+              return re.sub(
+                  r'\]\((?!https?:|#|mailto:)([^)\s]+)\)',
+                  lambda m: f"](https://github.com/AetherAssembly/Driftleaf/blob/{tag}/{m.group(1)})",
+                  text,
+              )
+          added, fixed, changed, security, compatibility = map(
+              absolute_links, (added, fixed, changed, security, compatibility)
+          )
+
           # --- SHA256 helpers ---
           def sha256(path):
               h = hashlib.sha256()
@@ -466,7 +480,9 @@ jobs:
               row("macOS (Apple Silicon) DMG", find_one("*aarch64.dmg", "*arm64.dmg")),
               row("macOS (Intel) DMG",         find_one("*x64.dmg", "*x86_64.dmg")),
               row("Windows installer",      find_one("*setup*.exe", "*-installer.exe")),
+              row("Android APK (testing)",  find_one("*_android.apk")),
           ]))
+          has_apk = find_one("*_android.apk") is not None
 
           compare_link = (
               f"https://github.com/AetherAssembly/Driftleaf/compare/{prev_tag}...{tag}"
@@ -528,6 +544,24 @@ jobs:
               "### Windows notes", "",
               "If SmartScreen warns on the installer, click **More info** then **Run anyway**."
               " The app is not yet code-signed.", "",
+          ]
+          if has_apk:
+              parts += [
+                  "### Android notes (testing)", "",
+                  "The Android app is in testing: expect rough edges, and keep a backup of any branch"
+                  " you care about. It is not on F-Droid or Google Play yet.", "",
+                  f"- Download `Driftleaf_{ver}_android.apk` on the phone and open it. Android asks you"
+                  " to allow installs from the browser or file manager you used; allow it for that app only.",
+                  "- Needs Android 7.0 or newer. One APK covers ARM phones and x86_64 emulators.",
+                  "- On Samsung phones, turn off **Settings → Security and privacy → Auto Blocker** while"
+                  " installing, then turn it back on.",
+                  "- Branches on the phone live in the app's own storage. To move one between a computer"
+                  " and the phone, make a backup on one and use **Import a branch (.zip)** on the other."
+                  " See [Sync and mobile](https://github.com/AetherAssembly/Driftleaf/blob/main/docs/SYNC.md#is-there-a-mobile-app).",
+                  "- The app tells you when a newer release exists, but does not update itself:"
+                  " install the new APK over the old one. Your branches are kept.", "",
+              ]
+          parts += [
               "---", "",
               "### Full changelog", "",
               f"<!-- {compare_link} -->",
