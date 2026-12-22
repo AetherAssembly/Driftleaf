@@ -368,6 +368,7 @@ pub fn decrypt_with_aad(packed: &[u8], key: &Key, aad: &[u8]) -> Result<Zeroizin
 
 pub mod attachments;
 pub mod backup;
+pub mod branch_archive;
 pub mod branch_export;
 pub mod create;
 pub mod database_export;

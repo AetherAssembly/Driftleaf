@@ -38,7 +38,9 @@ impl Kind {
 }
 
 async fn github_request(url: &str, accept: &str) -> Result<reqwest::Response, String> {
-    let response = reqwest::Client::new()
+    let response = crate::http_client()
+        .build()
+        .map_err(|error| format!("GitHub release request failed ({error})"))?
         .get(url)
         .header("Accept", accept)
         .header("X-GitHub-Api-Version", "2022-11-28")

@@ -1,4 +1,6 @@
 import { draftWrites } from "./lib/draft-writes";
+import { isAndroid, onAppPause, onAppResume, onBack, onCaptureRequest, takeCaptureRequest } from "./lib/android";
+import { COMPACT_LAYOUT_QUERY, useMediaQuery } from "./lib/useMediaQuery";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import DOMPurify from "dompurify";
 import { marked } from "marked";
@@ -223,6 +225,7 @@ export default function App() {
   const [moveNoteId, setMoveNoteId] = useState<string | null>(null);
   const [showWelcome, setShowWelcome] = useState(false);
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
+  const [quickCaptureText, setQuickCaptureText] = useState("");
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [trashOpen, setTrashOpen] = useState(false);
   const [attachmentsOpen, setAttachmentsOpen] = useState(false);
@@ -404,6 +407,20 @@ export default function App() {
     });
   }, [unlocked]);
 
+  // Android: the "Quick capture" app shortcut and text shared from other apps. A request
+  // that arrives while the branch is locked waits in the activity until it is unlocked.
+  useEffect(() => {
+    if (!isAndroid || !unlocked) return;
+    const take = () => {
+      const text = takeCaptureRequest();
+      if (text === null) return;
+      setQuickCaptureText(text);
+      setQuickCaptureOpen(true);
+    };
+    take();
+    return onCaptureRequest(take);
+  }, [unlocked]);
+
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
       // Exactly Ctrl/Cmd+K. With Shift or Alt held it is a different shortcut (Ctrl+Shift+K
@@ -486,6 +503,52 @@ export default function App() {
       for (const name of events) window.removeEventListener(name, onActivity);
     };
   }, [unlocked, settings.autoLockMinutes]);
+
+  // Android: save drafts the moment the app leaves the screen, since the system may end the
+  // process at any point after that. Timers are throttled while it is in the background, so
+  // auto-lock is also checked against the clock on return.
+  useEffect(() => {
+    if (!isAndroid || !unlocked) return;
+    let pausedAt: number | null = null;
+    const stopPause = onAppPause(() => {
+      pausedAt = Date.now();
+      void flushPendingWrites();
+    });
+    const stopResume = onAppResume(() => {
+      const away = pausedAt === null ? 0 : Date.now() - pausedAt;
+      pausedAt = null;
+      if (settings.autoLockMinutes > 0 && away >= settings.autoLockMinutes * 60_000) {
+        void handleLockRef.current();
+      }
+    });
+    return () => {
+      stopPause();
+      stopResume();
+    };
+  }, [unlocked, settings.autoLockMinutes, flushPendingWrites]);
+
+  // Narrow screens (a phone, or a folded foldable) show one pane at a time: the sidebar's
+  // note list, or the open note, canvas, database or graph. Opening something shows it; the
+  // "Notes" button or Android's back button returns to the list.
+  const compact = useMediaQuery(COMPACT_LAYOUT_QUERY);
+  const [showList, setShowList] = useState(true);
+  const mainViewKey = graphOpen
+    ? "graph"
+    : canvasOpen
+      ? "canvas"
+      : selectedDatabaseId
+        ? `database:${selectedDatabaseId}`
+        : selectedNote
+          ? `note:${selectedNote.id}`
+          : null;
+  useEffect(() => {
+    setShowList(mainViewKey === null);
+  }, [mainViewKey]);
+  useEffect(() => {
+    if (!compact || showList) return;
+    return onBack(() => setShowList(true));
+  }, [compact, showList]);
+  const showMain = () => setShowList(false);
 
   useEffect(() => {
     const retrySave = (event: KeyboardEvent) => {
@@ -1154,7 +1217,9 @@ export default function App() {
   const mentionIds = new Set(selectedNote ? unlinkedMentionsFor(noteGraph, selectedNote.id) : []);
 
   return (
-    <div className="app">
+    <div
+      className={`app${compact ? ` app--compact ${showList ? "app--show-list" : "app--show-main"}` : ""}`}
+    >
       <div className="app-banner-stack">
         <UpdateBanner
           status={updateStatus}
@@ -1165,6 +1230,7 @@ export default function App() {
         <AnnouncementBanner item={announcement} />
       </div>
       <Sidebar
+        compact={compact}
         folders={folders}
         notes={notes}
         databases={databases}
@@ -1180,16 +1246,28 @@ export default function App() {
         }}
         selectedNoteId={selectedNote?.id ?? null}
         selectedDatabaseId={selectedDatabaseId}
-        onSelectNote={(id) => void openNote(id)}
-        onSelectDatabase={openDatabase}
-        onCreateNote={() => void handleCreateNote()}
+        onSelectNote={(id) => {
+          showMain();
+          void openNote(id);
+        }}
+        onSelectDatabase={(id) => {
+          showMain();
+          void openDatabase(id);
+        }}
+        onCreateNote={() => {
+          showMain();
+          void handleCreateNote();
+        }}
         onCreateDatabase={(title) => void handleCreateDatabase(title)}
         onCreateFolder={(path) => void handleCreateFolder(path)}
         onImport={() => void handleImport()}
         searchQuery={searchQuery}
         onSearchChange={handleSearchChange}
         searchResults={searchResults}
-        onSelectSearchResult={(id) => void openNote(id)}
+        onSelectSearchResult={(id) => {
+          showMain();
+          void openNote(id);
+        }}
         onLock={() => void handleLock()}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenExtensions={() => void openExtensions()}
@@ -1202,15 +1280,36 @@ export default function App() {
         graphOpen={graphOpen}
         canvasOpen={canvasOpen}
         onOpenGraph={() => {
-          if (graphOpen) setGraphOpen(false);
-          else void openGraph();
+          if (graphOpen && !(compact && showList)) setGraphOpen(false);
+          else {
+            showMain();
+            if (!graphOpen) void openGraph();
+          }
         }}
-        onOpenCanvas={() => { void openCanvas(); }}
+        onOpenCanvas={() => {
+          showMain();
+          void openCanvas();
+        }}
         onMoveNote={(id) => setMoveNoteId(id)}
         onRenameFolder={(old, next) => void handleRenameFolder(old, next)}
         onDeleteFolder={(fp) => void handleDeleteFolder(fp)}
       />
       <main className="main">
+        {compact && (
+          <div className="main__mobile-bar">
+            <button type="button" className="main__back" onClick={() => setShowList(true)}>
+              ‹ Notes
+            </button>
+            <button
+              type="button"
+              className="main__commands"
+              aria-label="Open the command palette"
+              onClick={() => setCommandPaletteOpen(true)}
+            >
+              ⌘ Commands
+            </button>
+          </div>
+        )}
         {graphOpen ? (
           <GraphView
             graph={noteGraph}
@@ -1344,7 +1443,11 @@ export default function App() {
       <QuickCapture
         open={quickCaptureOpen}
         onCapture={(text) => handleQuickCapture(text)}
-        onClose={() => setQuickCaptureOpen(false)}
+        onClose={() => {
+          setQuickCaptureOpen(false);
+          setQuickCaptureText("");
+        }}
+        initialText={quickCaptureText}
       />
       <CommandPalette
         open={commandPaletteOpen}

@@ -110,7 +110,7 @@ These changes require extra care:
    - Test with large branches (use `scripts/generateTestVault.ts`)
 
 3. **Command contract between the renderer, the Tauri shell, and the sidecar**
-   (`src/shared/ipc.ts`, `src/tauri-bridge/`, `src-tauri/src/main.rs`, `sidecar/`)
+   (`src/shared/ipc.ts`, `src/tauri-bridge/`, `src-tauri/src/lib.rs`, `sidecar/`)
    - Error handling is critical
    - Friendly error messages for user-facing failures
 

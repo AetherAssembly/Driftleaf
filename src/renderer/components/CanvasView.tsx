@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Button } from "@aetherAssembly/ui";
 import type { CanvasState, CanvasItem, DatabaseMeta, NoteMeta } from "../../shared/ipc";
 import { useDialogs } from "./useDialogs";
@@ -42,6 +42,11 @@ export function CanvasView({
   const [selectedDatabaseId, setSelectedDatabaseId] = useState("");
   const [announcement, setAnnouncement] = useState("");
   const { dialogs, confirm, prompt } = useDialogs();
+  // A card being dragged by touch or pen, which HTML drag and drop does not cover: its id,
+  // where the pointer grabbed it relative to the card, and where it is now.
+  const touchDrag = useRef<{ id: string; pointerId: number; offsetX: number; offsetY: number } | null>(null);
+  const [dragPosition, setDragPosition] = useState<{ id: string; x: number; y: number } | null>(null);
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
   const active =
     canvas.canvases.find((entry) => entry.id === canvas.activeCanvasId) ?? canvas.canvases[0];
   const items = active?.items ?? [];
@@ -121,6 +126,55 @@ export function CanvasView({
       default:
         break;
     }
+  }
+
+  function stagePoint(clientX: number, clientY: number) {
+    const scroller = scrollerRef.current;
+    if (!scroller) return null;
+    const bounds = scroller.getBoundingClientRect();
+    return {
+      x: clientX - bounds.left + scroller.scrollLeft,
+      y: clientY - bounds.top + scroller.scrollTop,
+    };
+  }
+
+  function handlePointerDown(event: React.PointerEvent<HTMLButtonElement>, item: CanvasItem) {
+    // The mouse keeps using HTML drag and drop on the whole card.
+    if (event.pointerType === "mouse") return;
+    const point = stagePoint(event.clientX, event.clientY);
+    if (!point) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    touchDrag.current = {
+      id: item.id,
+      pointerId: event.pointerId,
+      offsetX: point.x - item.x,
+      offsetY: point.y - item.y,
+    };
+    setDragPosition({ id: item.id, x: item.x, y: item.y });
+  }
+
+  function handlePointerMove(event: React.PointerEvent<HTMLButtonElement>) {
+    const drag = touchDrag.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const point = stagePoint(event.clientX, event.clientY);
+    if (!point) return;
+    setDragPosition({
+      id: drag.id,
+      x: Math.max(0, Math.min(10_000, Math.round(point.x - drag.offsetX))),
+      y: Math.max(0, Math.min(10_000, Math.round(point.y - drag.offsetY))),
+    });
+  }
+
+  function handlePointerUp(event: React.PointerEvent<HTMLButtonElement>) {
+    const drag = touchDrag.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    touchDrag.current = null;
+    if (dragPosition && event.type === "pointerup") {
+      const { id, x, y } = dragPosition;
+      updateActiveItems(items.map((item) => (item.id === id ? { ...item, x, y } : item)));
+    }
+    setDragPosition(null);
   }
 
   const draggedItem = (event: React.DragEvent<HTMLDivElement>) =>
@@ -290,6 +344,7 @@ export function CanvasView({
       </header>
       <div
         className="canvas-view__scroller"
+        ref={scrollerRef}
         onDragOver={(event) => event.preventDefault()}
         onDrop={(event) => {
           event.preventDefault();
@@ -310,7 +365,11 @@ export function CanvasView({
               <article
                 key={item.id}
                 className={`canvas-card${item.kind === "database" ? " canvas-card--database" : ""}`}
-                style={{ left: item.x, top: item.y }}
+                style={
+                  dragPosition?.id === item.id
+                    ? { left: dragPosition.x, top: dragPosition.y }
+                    : { left: item.x, top: item.y }
+                }
                 draggable
                 onDragStart={(event) =>
                   event.dataTransfer.setData("application/driftleaf-canvas-item", item.id)
@@ -321,6 +380,10 @@ export function CanvasView({
                   className="canvas-card__handle"
                   aria-label={`Reposition ${label}. Use arrow keys to move, Shift+arrow to move further.`}
                   onKeyDown={(event) => handleHandleKeyDown(event, item.id, label)}
+                  onPointerDown={(event) => handlePointerDown(event, item)}
+                  onPointerMove={handlePointerMove}
+                  onPointerUp={handlePointerUp}
+                  onPointerCancel={handlePointerUp}
                 >
                   <span aria-hidden="true">⠿</span>
                   {item.kind === "note" ? "NOTE" : "DATABASE VIEW"}

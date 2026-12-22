@@ -27,7 +27,9 @@ struct GithubRelease {
 async fn fetch_latest_stable_release() -> Result<GithubRelease, String> {
     let url =
         format!("https://api.github.com/repos/{RELEASES_OWNER}/{RELEASES_REPO}/releases?per_page=10");
-    let releases: Vec<GithubRelease> = reqwest::Client::new()
+    let releases: Vec<GithubRelease> = crate::http_client()
+        .build()
+        .map_err(|e| e.to_string())?
         .get(&url)
         .header("User-Agent", "Driftleaf")
         .header("Accept", "application/vnd.github+json")
@@ -60,10 +62,22 @@ const ENDPOINT: &str = match option_env!("DRIFTLEAF_UPDATER_ENDPOINT") {
 
 pub struct Updates {
     enabled: bool,
+    store: Option<&'static str>,
     status: Mutex<Value>,
     operation: AsyncMutex<()>,
     candidate: AsyncMutex<Option<Update>>,
     downloaded: AsyncMutex<Option<(Update, Vec<u8>)>>,
+}
+
+// Builds that an app store updates (F-Droid, Google Play) never look for releases
+// themselves: the store does that, and Play does not allow apps to point elsewhere for
+// updates. Set at build time: DRIFTLEAF_DISTRIBUTION=fdroid or =play.
+fn store_name(distribution: Option<&str>) -> Option<&'static str> {
+    match distribution {
+        Some("fdroid") => Some("F-Droid"),
+        Some("play") => Some("Google Play"),
+        _ => None,
+    }
 }
 
 fn eligible(
@@ -101,12 +115,19 @@ pub fn setup(app: &AppHandle) -> Result<Updates, Box<dyn std::error::Error>> {
                 .build(),
         )?;
     }
+    let store = store_name(option_env!("DRIFTLEAF_DISTRIBUTION"));
+    let message = match (enabled, store) {
+        (true, _) => "Updates have not been checked yet.".to_string(),
+        (false, Some(store)) => format!("{store} keeps Driftleaf up to date."),
+        (false, None) => "Automatic updates are not configured for this test build. Install newer test packages manually.".to_string(),
+    };
     Ok(Updates {
         enabled,
+        store,
         status: Mutex::new(json!({"state": if enabled {"idle"} else {"unsupported"},
             "currentVersion": app.package_info().version.to_string(), "availableVersion": null,
             "downloadUrl": null, "checkedAt": null, "automaticInstall": enabled,
-            "message": if enabled {"Updates have not been checked yet."} else {"Automatic updates are not configured for this test build. Install newer test packages manually."}})),
+            "message": message})),
         operation: AsyncMutex::new(()),
         candidate: AsyncMutex::new(None),
         downloaded: AsyncMutex::new(None),
@@ -131,6 +152,9 @@ impl Updates {
         let _operation = self.operation.lock().await;
         if self.downloaded.lock().await.is_some() {
             return Ok(self.snapshot());
+        }
+        if let Some(store) = self.store {
+            return Ok(self.publish(app, "unsupported", &format!("{store} keeps Driftleaf up to date.")));
         }
         self.publish(app, "checking", "Checking for updates…");
         if self.enabled {
@@ -409,6 +433,14 @@ mod tests {
 
     // Regression coverage: ineligible builds must still compare real release metadata against
     // the current version rather than reporting "unsupported" without checking anything.
+    #[test]
+    fn store_builds_leave_updates_to_the_store() {
+        assert_eq!(store_name(Some("fdroid")), Some("F-Droid"));
+        assert_eq!(store_name(Some("play")), Some("Google Play"));
+        assert_eq!(store_name(Some("github")), None);
+        assert_eq!(store_name(None), None);
+    }
+
     #[test]
     fn parses_tags_with_and_without_a_leading_v() {
         assert_eq!(

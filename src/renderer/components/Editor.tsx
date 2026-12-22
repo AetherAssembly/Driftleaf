@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Button, Modal } from "@aetherAssembly/ui";
 import type { NoteMeta, NoteVersion } from "../../shared/ipc";
 import type { AttachFilesHandle } from "./MarkdownEditor";
+import { COMPACT_LAYOUT_QUERY, useMediaQuery } from "../lib/useMediaQuery";
 
 // CodeMirror and its language/markdown packages are sizeable; split them into their
 // own chunk so the rest of the app doesn't pay for the editor until a note is opened.
@@ -42,6 +43,7 @@ export function Editor({
   onNavigate,
   onNotify,
 }: EditorProps) {
+  const compact = useMediaQuery(COMPACT_LAYOUT_QUERY);
   const [sourceMode, setSourceMode] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -239,6 +241,7 @@ export function Editor({
             onNavigate={onNavigate}
             onNotify={onNotify}
             attachFilesRef={attachFilesRef}
+            touchToolbar={compact}
           />
         </Suspense>
       </div>

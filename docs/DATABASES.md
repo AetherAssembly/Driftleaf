@@ -88,6 +88,9 @@ first be removed from those dependent calculations.
   month to inspect dates.
 - Board and calendar cards show the title and a few other properties; edit
   supported cells in place or switch to Table for the full row.
+- To move a board card to another column, use the **Move to** picker on the card
+  (for a checkbox board, the card's checkbox). It sets the property the board is
+  grouped by, and works the same with a mouse, the keyboard, or touch.
 - Use **+ Add property** to add another property at any time. Supported property types include text,
   title, number, checkbox, date, select, multi-select, URL, email, phone,
   people, files, formula, relation, and rollup.

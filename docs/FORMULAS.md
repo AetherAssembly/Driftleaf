@@ -21,7 +21,8 @@ flowchart LR
 ````
 
 The diagram appears in live preview; switch to Source mode to edit its Mermaid
-code. See [Personalization Examples](EXAMPLES.md#markdown-live-preview) for
+code. A node label that contains brackets or parentheses must be quoted, as in
+`A["Draft (v2)"]`; otherwise the diagram shows an error explaining what to fix. See [Personalization Examples](EXAMPLES.md#markdown-live-preview) for
 math, Mermaid, note-embed, and focus-mode examples.
 
 ## The basics

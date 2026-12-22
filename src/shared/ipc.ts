@@ -319,7 +319,20 @@ export interface ImportResult {
   skipped: string[];
 }
 
+export interface BranchListEntry {
+  name: string;
+  path: string;
+}
+
 export interface DriftleafApi {
+  // Android only: branches live in the app's own storage instead of folders the user picks.
+  branches?: {
+    list(): Promise<BranchListEntry[]>;
+    // An empty folder for a new branch, named after `name`; resolves to its path.
+    createFolder(name: string): Promise<string>;
+    // Adds a branch from a .zip of its folder. Resolves to its path, or null if cancelled.
+    importArchive(): Promise<string | null>;
+  };
   vault: {
     pickDirectory(): Promise<string | null>;
     pickBackupDirectory(): Promise<string | null>;

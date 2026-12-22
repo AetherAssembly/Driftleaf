@@ -58,7 +58,7 @@
       - any-glob-to-any-file:
           - "src/shared/ipc.ts"
           - "src/tauri-bridge/**"
-          - "src-tauri/src/main.rs"
+          - "src-tauri/src/lib.rs"
           - "sidecar/**"
 
 "area: packaging":

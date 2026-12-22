@@ -17,7 +17,7 @@
 // manual "open the release page" command on every other build (docs/UPDATES.md).
 import { invoke as tauriInvoke, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AnnouncementItem, DriftleafApi } from "../shared/ipc";
+import type { AnnouncementItem, BranchListEntry, DriftleafApi } from "../shared/ipc";
 
 // announcement_status/announcement_check always return an object, with every field null until
 // the first successful fetch — collapse that "nothing yet" shape to `null` for callers.
@@ -62,6 +62,12 @@ function call<T>(method: string, ...args: unknown[]): Promise<T> {
 }
 
 export const tauriDriftleafApi: DriftleafApi = {
+  // Only the Android shell implements these commands; the unlock screen uses them only there.
+  branches: {
+    list: () => invoke<BranchListEntry[]>("list_branches"),
+    createFolder: (name) => invoke<string>("create_branch_folder", { name }),
+    importArchive: () => invoke<string | null>("import_branch"),
+  },
   vault: {
     pickDirectory: () => invoke<string | null>("pick_directory"),
     pickBackupDirectory: () => invoke<string | null>("pick_backup_directory"),

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { EditorState, Compartment } from "@codemirror/state";
 import { EditorView, placeholder as placeholderExtension } from "@codemirror/view";
 import type { NoteLinkTarget } from "../../shared/note-links";
@@ -14,6 +14,7 @@ import {
   loadAttachment,
   releaseAttachments,
 } from "../lib/attachments";
+import { MarkdownToolbar } from "./MarkdownToolbar";
 
 // Lets the toolbar's Attach button (in Editor.tsx, outside this lazily loaded chunk) hand
 // picked files to the editor instance that is currently mounted.
@@ -33,6 +34,8 @@ interface MarkdownEditorProps {
   onNavigate: (id: string) => void;
   onNotify: (message: string) => void;
   attachFilesRef: AttachFilesHandle;
+  /** Show the formatting row above the on-screen keyboard while writing (phone layout). */
+  touchToolbar?: boolean;
 }
 
 export function MarkdownEditor({
@@ -47,7 +50,9 @@ export function MarkdownEditor({
   onNavigate,
   onNotify,
   attachFilesRef,
+  touchToolbar = false,
 }: MarkdownEditorProps) {
+  const [editorFocused, setEditorFocused] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const lastKnownDocRef = useRef<string>(value);
@@ -148,6 +153,7 @@ export function MarkdownEditor({
           livePreviewCompartmentRef.current.of(sourceMode ? [] : livePreviewExtension(refs.current)),
           focusModeCompartmentRef.current.of(focusModeExtension(focusMode, typewriterMode)),
           EditorView.updateListener.of((update) => {
+            if (update.focusChanged) setEditorFocused(update.view.hasFocus);
             if (!update.docChanged) return;
             const text = update.state.doc.toString();
             lastKnownDocRef.current = text;
@@ -165,6 +171,7 @@ export function MarkdownEditor({
       view.destroy();
       viewRef.current = null;
       attachFilesRef.current = null;
+      setEditorFocused(false);
       // Decrypted images belong to the note that was showing them.
       releaseAttachments();
     };
@@ -201,5 +208,10 @@ export function MarkdownEditor({
     });
   }, [focusMode, typewriterMode]);
 
-  return <div className="editor__codemirror" ref={containerRef} />;
+  return (
+    <>
+      <div className="editor__codemirror" ref={containerRef} />
+      {touchToolbar && editorFocused && <MarkdownToolbar view={() => viewRef.current} />}
+    </>
+  );
 }

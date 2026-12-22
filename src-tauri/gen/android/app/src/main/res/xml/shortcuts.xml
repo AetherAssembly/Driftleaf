@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Long-press the app icon for "Quick capture", the Android stand-in for the desktop's
+     Ctrl+Shift+N. MainActivity passes the request to the page. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="quick_capture"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_quick_capture_short"
+        android:shortcutLongLabel="@string/shortcut_quick_capture_long">
+        <intent
+            android:action="org.aetherassembly.driftleaf.QUICK_CAPTURE"
+            android:targetPackage="org.aetherassembly.driftleaf"
+            android:targetClass="org.aetherassembly.driftleaf.MainActivity" />
+    </shortcut>
+</shortcuts>

@@ -1,3 +1,4 @@
+import { isAndroid } from "../lib/android";
 import { draftWrites } from "../lib/draft-writes";
 import { useEffect, useState } from "react";
 import { Button, Input, Modal } from "@aetherAssembly/ui";
@@ -273,8 +274,9 @@ export function VaultToolsModal({
             <span className="settings__eyebrow">RECOVERY</span>
             <h2>Create a backup</h2>
             <p className="settings__about">
-              Copy the open branch, including its hidden encrypted database files, into a new dated
-              folder. Existing backups are never overwritten. Choose a destination outside the branch.
+              {isAndroid
+                ? "Save a copy of the open branch, still encrypted, as one dated .zip file wherever you choose. Import that file in Driftleaf on another phone, or unzip it on a computer and open the folder inside as a branch."
+                : "Copy the open branch, including its hidden encrypted database files, into a new dated folder. Existing backups are never overwritten. Choose a destination outside the branch."}
             </p>
             <Button
               variant="secondary"
@@ -287,7 +289,8 @@ export function VaultToolsModal({
             </Button>
             {createdBackupPath && (
               <p className="settings__about" role="status">
-                Backup created at <span className="unlock-screen__path">{createdBackupPath}</span>
+                {isAndroid ? "Backup saved as" : "Backup created at"}{" "}
+                <span className="unlock-screen__path">{createdBackupPath}</span>
               </p>
             )}
           </section>
@@ -298,7 +301,7 @@ export function VaultToolsModal({
             <p className="settings__about">
               Writes every note as a Markdown file in its folder, every database as CSV and JSON,
               and every attachment as an ordinary file, packed into one .zip named after this branch
-              and the date, in a folder you choose.{" "}
+              and the date, {isAndroid ? "saved wherever you choose" : "in a folder you choose"}.{" "}
               <strong>The export is not encrypted.</strong> Anyone who can read that file can read
               your notes, so put it somewhere you trust and delete it when you are done. Items in
               Trash are not exported.
@@ -442,8 +445,9 @@ export function VaultToolsModal({
             <span className="settings__eyebrow">RECOVERY</span>
             <h2>Verify a backup</h2>
             <p className="settings__about">
-              Select a copied branch folder to verify its key check, manifest, and encrypted notes.
-              Verification does not change the selected folder.
+              {isAndroid
+                ? "Select a backup .zip to verify its key check, manifest, and encrypted notes. Verification does not change the file."
+                : "Select a copied branch folder to verify its key check, manifest, and encrypted notes. Verification does not change the selected folder."}
             </p>
             <Button
               variant="secondary"
@@ -452,7 +456,7 @@ export function VaultToolsModal({
               disabled={busy}
               onClick={() => void chooseBackup()}
             >
-              Choose backup folder…
+              {isAndroid ? "Choose backup file…" : "Choose backup folder…"}
             </Button>
             {backupPath && <p className="tools-modal__path">{backupPath}</p>}
             {backupNeedsPassphrase && (

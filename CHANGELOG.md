@@ -4,6 +4,51 @@ All notable changes to this project will be documented in this file.
 
 The format is based on Keep a Changelog and this project uses semantic versioning.
 
+## [0.9.2] - 2026-12-21
+
+### Added
+
+- An Android app, in testing. It has the desktop app's features, laid out for a
+  phone: the note list and the open note take turns on screen, dialogs fill the
+  screen, buttons are sized for touch, and the back button closes what is open.
+  Canvas cards drag by their handle, and the graph pans and pinch-zooms.
+- On Android, branches live in the app's private storage and the app lists them at
+  startup. Backups save as one encrypted `.zip`, and **Import a branch (.zip)** adds a
+  branch from a backup made on a computer or another phone. See
+  [docs/SYNC.md](docs/SYNC.md#is-there-a-mobile-app).
+- Android screenshots and the recent-apps preview are blocked unless **Settings →
+  Branch → Allow screenshots** is on, and auto-lock also applies while Driftleaf is
+  in the background.
+- Android quick capture: long-press the app icon, or share text to Driftleaf from
+  another app.
+- Extensions on Android run on a screen of their own with no network access and only
+  the read access you grant, as on the desktop.
+- Database board cards have a **Move to** picker that moves the card to another
+  column, on the desktop and on Android. Before, a card's column could only be
+  changed from the Table view.
+- A formatting row above the Android keyboard while you write: undo, redo, bold,
+  italic, strikethrough, code, heading, list, checklist, quote, link, note link, and
+  Find. A **Commands** button opens the command palette on a phone.
+
+### Fixed
+
+- If the app's page reloaded while a branch was open (on Android, after the WebView
+  recovers or the screen is recreated), unlocking failed with "Lock the current
+  branch before opening another one". The page now closes the leftover branch first.
+- Release and announcement banners no longer cover a phone's whole screen: they show
+  two lines and no icon on small screens.
+
+### Changed
+
+- Updated Mermaid to 13, a rewrite of the diagram library. Diagram labels are now
+  drawn as plain SVG text, and its parser is stricter: a label containing brackets
+  or parentheses must be quoted, as in `A["a (b)"]`.
+- Updated Tauri to 2.13.1 (CLI 2.13.1, `tauri-build` 2.8.1), `rusqlite` 0.44,
+  `tokio` 1.54.2, `rustls` 0.23.49, `zip` 9.10.0, `chrono` 0.4.46,
+  `@codemirror/view` 6.44.3, `marked` 18.4.2, Vite 8.4.4, ESLint 10.17.0,
+  `typescript-eslint` 8.76.0, Prettier 3.10.3, `@types/node` 26.6.12, and
+  `@types/react` 19.3.4.
+
 ## [0.9.1] - 2026-12-11
 
 ### Fixed

@@ -1,6 +1,6 @@
 {
   "name": "driftleaf",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "description": "So your thoughts don't drift. A local-first, encrypted-by-default notes app.",
   "private": true,
   "license": "AGPL-3.0-or-later",
@@ -22,6 +22,8 @@
     "test": "node scripts/tests/data-loss.js && node --experimental-strip-types --loader ./scripts/tests/typescript-loader.mjs scripts/tests/regressions.mjs && node --experimental-strip-types --loader ./scripts/tests/typescript-loader.mjs scripts/tests/storage-features.mjs && npm run test:sidecar",
     "version:checkpoint": "node scripts/tauri/version.mjs",
     "package:tauri": "tauri build --config src-tauri/tauri.release.conf.json",
+    "android:dev": "tauri android dev",
+    "android:build": "tauri android build --apk --target aarch64 --target armv7 --target x86_64",
     "test:rust-compat": "cargo test --manifest-path crates/driftleaf-core/Cargo.toml --release && cargo build --manifest-path crates/driftleaf-core/Cargo.toml --release --examples && node --experimental-strip-types scripts/tests/crypto-interop.mjs && node --experimental-strip-types --loader ./scripts/tests/typescript-loader.mjs scripts/tests/branch-interop.mjs && node --experimental-strip-types --loader ./scripts/tests/typescript-loader.mjs scripts/tests/mutation-interop.mjs && node --experimental-strip-types --loader ./scripts/tests/typescript-loader.mjs scripts/tests/database-interop.mjs && node --experimental-strip-types --loader ./scripts/tests/typescript-loader.mjs scripts/tests/backup-interop.mjs && node --experimental-strip-types --loader ./scripts/tests/typescript-loader.mjs scripts/tests/database-import-interop.mjs && node --experimental-strip-types --loader ./scripts/tests/typescript-loader.mjs scripts/tests/import-interop.mjs && node --experimental-strip-types scripts/tests/formula-interop.mjs && node --experimental-strip-types --loader ./scripts/tests/typescript-loader.mjs scripts/tests/database-export-interop.mjs && node --experimental-strip-types --loader ./scripts/tests/typescript-loader.mjs scripts/tests/search-interop.mjs && node scripts/tests/lock-interop.mjs"
   },
   "dependencies": {
@@ -32,7 +34,7 @@
     "@codemirror/language-data": "^6.5.2",
     "@codemirror/search": "^6.7.3",
     "@codemirror/state": "^6.7.6",
-    "@codemirror/view": "^6.44.2",
+    "@codemirror/view": "^6.44.3",
     "@lezer/highlight": "^1.2.5",
     "@lezer/markdown": "^1.8.2",
     "@tauri-apps/api": "^2.13.0",
@@ -42,8 +44,8 @@
     "dompurify": "^3.5.1",
     "fast-xml-parser": "^5.12.1",
     "katex": "^0.19.1",
-    "marked": "^18.4.1",
-    "mermaid": "^12.4.1",
+    "marked": "^18.4.2",
+    "mermaid": "^13.0.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
@@ -51,20 +53,20 @@
     "@eslint/compat": "^2.1.1",
     "@eslint/eslintrc": "^3.3.7",
     "@eslint/js": "^10.0.1",
-    "@tauri-apps/cli": "^2.13.0",
+    "@tauri-apps/cli": "^2.13.1",
     "@types/adm-zip": "^0.6.0",
-    "@types/node": "^26.6.11",
-    "@types/react": "^19.3.3",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "@typescript-eslint/eslint-plugin": "^8.75.0",
-    "@typescript-eslint/parser": "^8.75.0",
+    "@typescript-eslint/eslint-plugin": "^8.76.0",
+    "@typescript-eslint/parser": "^8.76.0",
     "@vitejs/plugin-react": "^6.3.1",
-    "eslint": "^10.16.0",
+    "eslint": "^10.17.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "globals": "^17.15.0",
-    "prettier": "^3.10.2",
+    "prettier": "^3.10.3",
     "typescript": "^6.0.3",
-    "vite": "^8.4.2"
+    "vite": "^8.4.4"
   },
   "overrides": {
     "brace-expansion@^1.1.7": "1.1.21"

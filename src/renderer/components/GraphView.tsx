@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { NoteGraph } from "../../shared/ipc";
 
 interface GraphViewProps {
@@ -10,6 +10,10 @@ interface GraphViewProps {
 export function GraphView({ graph, focusedNoteId, onOpenNote }: GraphViewProps) {
   const [localOnly, setLocalOnly] = useState(false);
   const [search, setSearch] = useState("");
+  // Pan and zoom, as the part of the drawing in view: scale 1 shows all of it.
+  const [view, setView] = useState({ scale: 1, x: 0, y: 0 });
+  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const svgRef = useRef<SVGSVGElement | null>(null);
   const visibleGraph = (() => {
     let nodeIds = new Set(graph.nodes.map((node) => node.id));
     if (localOnly && focusedNoteId) {
@@ -53,6 +57,56 @@ export function GraphView({ graph, focusedNoteId, onOpenNote }: GraphViewProps) 
   });
   const positions = new Map(positioned.map((node) => [node.id, node]));
 
+  // Converts a distance on screen into drawing units at the current zoom.
+  function drawingUnitsPerPixel() {
+    const bounds = svgRef.current?.getBoundingClientRect();
+    if (!bounds || bounds.width === 0) return 1;
+    return Math.max(width / bounds.width, height / bounds.height) / view.scale;
+  }
+
+  function zoomBy(factor: number) {
+    setView((current) => {
+      const scale = Math.min(6, Math.max(0.5, current.scale * factor));
+      return scale === 1 && factor < 1 ? { scale: 1, x: 0, y: 0 } : { ...current, scale };
+    });
+  }
+
+  function handlePointerDown(event: React.PointerEvent<SVGSVGElement>) {
+    pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  }
+
+  function handlePointerMove(event: React.PointerEvent<SVGSVGElement>) {
+    const previous = pointers.current.get(event.pointerId);
+    if (!previous) return;
+    const others = [...pointers.current.entries()].filter(([id]) => id !== event.pointerId);
+    const unit = drawingUnitsPerPixel();
+    if (others.length === 1) {
+      // Two fingers: zoom by how much the distance between them changed.
+      const [, other] = others[0];
+      const before = Math.hypot(previous.x - other.x, previous.y - other.y);
+      const after = Math.hypot(event.clientX - other.x, event.clientY - other.y);
+      if (before > 0) zoomBy(after / before);
+    } else if (others.length === 0 && (event.buttons & 1 || event.pointerType !== "mouse")) {
+      const dx = (event.clientX - previous.x) * unit;
+      const dy = (event.clientY - previous.y) * unit;
+      if (Math.abs(dx) + Math.abs(dy) > 0) {
+        if (!svgRef.current?.hasPointerCapture(event.pointerId)) {
+          svgRef.current?.setPointerCapture(event.pointerId);
+        }
+        setView((current) => ({ ...current, x: current.x - dx, y: current.y - dy }));
+      }
+    }
+    pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  }
+
+  function handlePointerEnd(event: React.PointerEvent<SVGSVGElement>) {
+    pointers.current.delete(event.pointerId);
+  }
+
+  const viewWidth = width / view.scale;
+  const viewHeight = height / view.scale;
+  const viewBox = `${(width - viewWidth) / 2 + view.x} ${(height - viewHeight) / 2 + view.y} ${viewWidth} ${viewHeight}`;
+
   return (
     <section className="graph-view" aria-label="Note graph">
       <header className="graph-view__header">
@@ -95,10 +149,19 @@ export function GraphView({ graph, focusedNoteId, onOpenNote }: GraphViewProps) 
         </p>
       ) : (
         <svg
+          ref={svgRef}
           className="graph-view__canvas"
-          viewBox={`0 0 ${width} ${height}`}
+          viewBox={viewBox}
           role="group"
-          aria-label="Graph of linked notes"
+          aria-label="Graph of linked notes. Drag to pan; pinch, or scroll with Ctrl held, to zoom."
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerEnd}
+          onPointerCancel={handlePointerEnd}
+          onWheel={(event) => {
+            if (event.ctrlKey) zoomBy(event.deltaY < 0 ? 1.1 : 1 / 1.1);
+          }}
+          onDoubleClick={() => setView({ scale: 1, x: 0, y: 0 })}
         >
           {visibleGraph.edges.map((edge) => {
             const source = positions.get(edge.sourceId);

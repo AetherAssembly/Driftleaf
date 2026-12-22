@@ -143,6 +143,24 @@ Download the `-setup.exe` installer asset from the release page and run it.
 Windows SmartScreen may warn because the application is not code-signed. If you trust the
 download, select **More info**, then **Run anyway**.
 
+## Android
+
+The Android app is in testing. When a release includes it, the asset ending in
+`_android.apk` runs on Android 7.0 and newer, on ARM phones and tablets and on
+x86_64 emulators.
+
+1. Download the `.apk` on the phone, or copy it there.
+2. Open it. Android asks you to allow installing apps from the browser or file
+   manager you opened it with; allow it for that app only.
+3. Some phones block apps from outside an app store. On Samsung phones, turn off
+   **Settings → Security and privacy → Auto Blocker** while installing, then turn
+   it back on.
+
+The APK from GitHub tells you when a newer release exists, with a link; it does
+not update itself. F-Droid and Google Play versions are planned; those stores
+keep their versions up to date. To move branches to and from the phone, see
+[SYNC.md](SYNC.md#is-there-a-mobile-app).
+
 ## Beta releases
 
 Beta releases are marked as prereleases on GitHub. They contain in-progress changes and

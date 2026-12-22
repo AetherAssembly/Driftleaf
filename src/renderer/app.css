@@ -1970,6 +1970,18 @@ body {
   opacity: 0.65;
 }
 
+/* The card's column picker (see DatabaseView): full card width, so it is an easy target. */
+.database__board-move select {
+  width: 100%;
+  min-height: 32px;
+}
+
+@media (max-width: 700px) {
+  .database__board-move select {
+    min-height: 44px;
+  }
+}
+
 .database__calendar {
   flex: 1;
   min-height: 0;
@@ -2402,6 +2414,7 @@ body {
 .editor__panes {
   flex: 1;
   display: flex;
+  flex-direction: column;
   min-height: 0;
 }
 
@@ -3123,5 +3136,325 @@ body {
   .toast,
   .command-palette {
     display: none !important;
+  }
+}
+
+/* ---------------------------------------------------------------------------------------
+   Small screens and Android.
+   --dl-safe-* and --dl-keyboard come from the Android activity (src/renderer/lib/android.ts):
+   the app draws behind the status and navigation bars, so it pads itself. They are unset,
+   and so zero, everywhere else.
+   --------------------------------------------------------------------------------------- */
+
+.app,
+.unlock-screen {
+  box-sizing: border-box;
+  height: 100vh;
+  height: 100dvh;
+  padding-top: var(--dl-safe-top, 0px);
+  padding-right: var(--dl-safe-right, 0px);
+  padding-bottom: calc(var(--dl-safe-bottom, 0px) + var(--dl-keyboard, 0px));
+  padding-left: var(--dl-safe-left, 0px);
+}
+
+.app-banner-stack {
+  top: calc(16px + var(--dl-safe-top, 0px));
+}
+
+.toast {
+  bottom: calc(24px + var(--dl-safe-bottom, 0px) + var(--dl-keyboard, 0px));
+}
+
+/* The editor toolbar wraps instead of running off the edge: the title keeps a usable
+   width and the buttons move to their own row when they no longer fit beside it. */
+.editor__toolbar {
+  flex-wrap: wrap;
+  gap: var(--ae-space-2, 8px);
+}
+
+.editor__title {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+
+.editor__toolbar-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+}
+
+.editor__toolbar-actions .ae-btn {
+  white-space: nowrap;
+}
+
+/* Dialogs sit in the top layer, outside .app's padding. */
+.ae-modal {
+  max-height: calc(100dvh - var(--dl-safe-top, 0px) - var(--dl-safe-bottom, 0px) - var(--dl-keyboard, 0px) - 32px);
+}
+
+.main__mobile-bar {
+  display: none;
+}
+
+@media (max-width: 700px) {
+  .app--compact {
+    flex-direction: column;
+  }
+
+  .app--compact .sidebar {
+    width: 100%;
+    flex: 1 1 auto;
+    border-right: 0;
+    min-height: 0;
+  }
+
+  .app--compact .main {
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .app--show-list .main,
+  .app--show-main .sidebar {
+    display: none;
+  }
+
+  .main__mobile-bar {
+    display: flex;
+    align-items: center;
+    flex: 0 0 auto;
+    padding: 4px var(--ae-space-2, 8px);
+    border-bottom: 1px solid var(--ae-color-border, #ddd);
+  }
+
+  .main__back {
+    min-height: 40px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: var(--ae-radius-sm, 4px);
+    background: transparent;
+    color: var(--ae-color-primary, #4f7d5a);
+    font: inherit;
+    font-weight: 600;
+  }
+
+  .main__back:focus-visible,
+  .main__commands:focus-visible {
+    outline: 2px solid var(--ae-color-primary, #4f7d5a);
+  }
+
+  .main__commands {
+    margin-left: auto;
+    min-height: 40px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: var(--ae-radius-sm, 4px);
+    background: transparent;
+    color: var(--ae-color-text, inherit);
+    font: inherit;
+  }
+
+  .main > * {
+    min-height: 0;
+  }
+
+  /* One row of buttons that scrolls sideways, under a full-width title. */
+  .editor__toolbar-actions {
+    flex: 1 1 100%;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .editor__save-status {
+    order: 1;
+    margin-left: auto;
+    white-space: nowrap;
+  }
+
+  /* Dialogs fill the screen. */
+  .ae-modal,
+  .ae-modal:has(.settings-layout),
+  .ae-modal:has(.tools-modal),
+  .ae-modal:has(.extensions-modal),
+  .ae-modal:has(.trash),
+  .ae-modal:has(.attachments) {
+    box-sizing: border-box;
+    width: 100vw;
+    max-width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    margin: 0;
+    border-radius: 0;
+    padding-top: var(--dl-safe-top, 0px);
+    padding-right: var(--dl-safe-right, 0px);
+    padding-bottom: calc(var(--dl-safe-bottom, 0px) + var(--dl-keyboard, 0px));
+    padding-left: var(--dl-safe-left, 0px);
+  }
+
+  .ae-modal__content {
+    height: 100%;
+  }
+
+  .ae-modal__body {
+    flex: 1 1 auto;
+    overflow-y: auto;
+  }
+}
+
+/* Touch screens: larger targets, and long-press opens Driftleaf's own menus rather than
+   selecting text in the sidebar. */
+@media (pointer: coarse) {
+  .ae-btn,
+  .sidebar__list button,
+  .settings__nav-item {
+    min-height: 44px;
+  }
+
+  .ae-modal__close {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .sidebar {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  .sidebar input,
+  .sidebar textarea {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+}
+
+@media (max-width: 520px) {
+  .unlock-screen__actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+/* Android's list of branches stored on the device. */
+.unlock-screen__branches {
+  display: grid;
+  gap: var(--ae-space-3, 12px);
+  min-width: min(320px, 80vw);
+}
+
+.unlock-screen__branch-list {
+  display: grid;
+  gap: var(--ae-space-2, 8px);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.unlock-screen__branch-list .ae-btn {
+  width: 100%;
+  justify-content: flex-start;
+}
+
+/* Touch: a canvas card moves by its handle, and the graph pans and zooms under the finger
+   instead of scrolling the page. */
+.canvas-card__handle,
+.graph-view__canvas {
+  touch-action: none;
+}
+
+@media (max-width: 700px) {
+  /* Board columns and calendar weeks scroll sideways a column at a time on a phone. */
+  .database__board {
+    scroll-snap-type: x proximity;
+  }
+
+  .database__board-column {
+    scroll-snap-align: start;
+    width: min(260px, 82vw);
+  }
+
+  .database__calendar {
+    overflow-x: auto;
+  }
+}
+
+/* The formatting row above the on-screen keyboard (MarkdownToolbar.tsx). It sits under the
+   editor in the editor pane, and .app's bottom padding already lifts the pane above the
+   keyboard, so the row rides on top of it. One line that scrolls sideways. */
+.md-toolbar {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 2px;
+  overflow-x: auto;
+  padding: 4px var(--ae-space-2, 8px);
+  border-top: 1px solid var(--ae-color-border, #ddd);
+  background: var(--ae-color-surface, var(--ae-color-bg, #fff));
+  scrollbar-width: none;
+  touch-action: pan-x;
+}
+
+.md-toolbar::-webkit-scrollbar {
+  display: none;
+}
+
+.md-toolbar__button {
+  flex: 0 0 auto;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--ae-radius-sm, 4px);
+  background: transparent;
+  color: var(--ae-color-text, inherit);
+  font: inherit;
+}
+
+.md-toolbar__button:active {
+  background: var(--ae-color-border, #ddd);
+}
+
+.md-toolbar__button:focus-visible {
+  outline: 2px solid var(--ae-color-primary, #4f7d5a);
+}
+
+.md-toolbar__bold {
+  font-weight: 700;
+}
+
+.md-toolbar__italic {
+  font-style: italic;
+}
+
+.md-toolbar__strike {
+  text-decoration: line-through;
+}
+
+.md-toolbar__done {
+  margin-left: auto;
+  color: var(--ae-color-primary, #4f7d5a);
+  font-weight: 600;
+}
+
+/* On a phone a release or announcement banner floats over the note's title, so it stays
+   short there: no icon, and the description cut to two lines (the title links to the
+   full notes). */
+@media (max-width: 700px) {
+  .update-banner {
+    gap: 8px;
+    padding: 8px 10px 8px 14px;
+  }
+
+  .update-banner__icon {
+    display: none;
+  }
+
+  .update-banner__copy span {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
   }
 }

@@ -21,6 +21,8 @@ import * as communityCatalog from "../../src/main/community-catalog.ts";
 import { DraftWrites } from "../../src/renderer/lib/draft-writes.ts";
 import { createSettingsStore } from "../../src/main/settings-store.ts";
 import { validateCustomCss } from "../../src/shared/theme-customization.ts";
+import { EditorSelection, EditorState, Transaction } from "@codemirror/state";
+import * as markdownFormat from "../../src/renderer/lib/markdown-format.ts";
 import { mkdir, readdir } from "node:fs/promises";
 
 const require = createRequire(import.meta.url);
@@ -768,9 +770,10 @@ test("every bridge call is in the renderer allowlist, and the allowlists agree",
     [],
   );
   const service = readFileSync(path.join(root, "crates/driftleaf-core/src/service.rs"), "utf8");
-  const main = readFileSync(path.join(root, "src-tauri/src/main.rs"), "utf8");
+  // The shell's code lives in lib.rs, which both the desktop binary and Android load.
+  const shell = readFileSync(path.join(root, "src-tauri/src/lib.rs"), "utf8");
   assert.deepEqual(
-    tauriList.filter((method) => !service.includes(`"${method}"`) && !main.includes(`"${method}"`)),
+    tauriList.filter((method) => !service.includes(`"${method}"`) && !shell.includes(`"${method}"`)),
     [],
   );
 });
@@ -820,4 +823,47 @@ test("service: errors from the storage layer keep their exact message across the
       return true;
     });
   });
+});
+
+// The touch toolbar's formatting commands, run against a bare editor state. `«` and `»`
+// in the input mark the selection; the result is the text with the selection marked.
+function runFormat(command, marked) {
+  const anchor = marked.indexOf("«");
+  const head = marked.indexOf("»") - 1;
+  const doc = marked.replace("«", "").replace("»", "");
+  const view = {
+    state: EditorState.create({ doc, selection: EditorSelection.single(anchor, head) }),
+    dispatch(spec) {
+      this.state = (spec instanceof Transaction ? spec : this.state.update(spec)).state;
+    },
+  };
+  command(view);
+  const { from, to } = view.state.selection.main;
+  const text = view.state.doc.toString();
+  return `${text.slice(0, from)}«${text.slice(from, to)}»${text.slice(to)}`;
+}
+
+test("markdown toolbar: bold wraps, unwraps, and opens an empty pair", () => {
+  const bold = markdownFormat.toggleWrap("**");
+  assert.equal(runFormat(bold, "say «hi» now"), "say **«hi»** now");
+  assert.equal(runFormat(bold, "say **«hi»** now"), "say «hi» now");
+  assert.equal(runFormat(bold, "say «**hi**» now"), "say «hi» now");
+  assert.equal(runFormat(bold, "say «» now"), "say **«»** now");
+});
+
+test("markdown toolbar: line markers replace each other and toggle off", () => {
+  const bullet = markdownFormat.toggleLinePrefix("- ");
+  const task = markdownFormat.toggleLinePrefix("- [ ] ");
+  assert.equal(runFormat(bullet, "on«e»"), "- on«e»");
+  assert.equal(runFormat(bullet, "- on«e»"), "on«e»");
+  assert.equal(runFormat(task, "## Head«»"), "- [ ] Head«»");
+  assert.equal(runFormat(bullet, "  ind«ent»"), "  - ind«ent»");
+  assert.equal(runFormat(bullet, "«a\nb»"), "- «a\n- b»");
+});
+
+test("markdown toolbar: links leave the cursor where the user types next", () => {
+  const link = markdownFormat.insertPair("[", "](url)", "url");
+  assert.equal(runFormat(link, "see «docs» here"), "see [docs](«url») here");
+  assert.equal(runFormat(link, "see «» here"), "see [«»](url) here");
+  assert.equal(runFormat(markdownFormat.insertPair("[[", "]]"), "x «» y"), "x [[«»]] y");
 });

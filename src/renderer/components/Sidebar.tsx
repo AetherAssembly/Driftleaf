@@ -58,6 +58,9 @@ function SidebarActionIcon({
 }
 
 interface SidebarProps {
+  // One pane at a time (phone or folded screen): the sidebar fills the screen and never
+  // collapses to its icon strip.
+  compact?: boolean;
   folders: string[];
   notes: NoteMeta[];
   databases: DatabaseMeta[];
@@ -95,6 +98,7 @@ function folderLabel(folderPath: string): string {
 }
 
 export function Sidebar({
+  compact = false,
   folders,
   notes,
   databases,
@@ -125,9 +129,10 @@ export function Sidebar({
   onRenameFolder,
   onDeleteFolder,
 }: SidebarProps) {
-  const [collapsed, setCollapsed] = useState(
+  const [collapsedSetting, setCollapsed] = useState(
     () => window.localStorage.getItem("driftleaf:sidebar-collapsed") === "true",
   );
+  const collapsed = collapsedSetting && !compact;
   const [newFolderName, setNewFolderName] = useState("");
   const [showNewFolder, setShowNewFolder] = useState(false);
   const [contextMenu, setContextMenu] = useState<{
@@ -277,7 +282,7 @@ export function Sidebar({
     <aside className={`sidebar${collapsed ? " sidebar--collapsed" : ""}`}>
       <div className="sidebar__collapse-row">
         {!collapsed && <strong>Driftleaf</strong>}
-        <Button
+        {!compact && <Button
           variant="ghost"
           size="sm"
           onClick={toggleCollapsed}
@@ -285,7 +290,7 @@ export function Sidebar({
           title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
         >
           {collapsed ? "›" : "‹"}
-        </Button>
+        </Button>}
       </div>
       {!collapsed && <div className="sidebar__content">
       <div className="sidebar__search">

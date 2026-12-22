@@ -35,6 +35,7 @@ Get the latest release for your platform:
 - **Linux**: [.AppImage, .deb, or .rpm](https://github.com/AetherAssembly/Driftleaf/releases), or `driftleaf-bin` on the AUR for Arch Linux
 - **macOS**: [.dmg](https://github.com/AetherAssembly/Driftleaf/releases)
 - **Windows**: [Installer](https://github.com/AetherAssembly/Driftleaf/releases)
+- **Android** (testing): the `.apk` on the [releases page](https://github.com/AetherAssembly/Driftleaf/releases), once a release includes one
 
 See [docs/INSTALLATION.md](docs/INSTALLATION.md) for package repository setup,
 architecture-specific downloads, verification, and platform-specific installation notes.
@@ -136,7 +137,7 @@ Deleted notes and databases go to **Trash** in the sidebar and remain recoverabl
 
 ### Sync and Mobile
 
-Driftleaf has no built-in sync and no mobile app. If you keep a branch in Syncthing, Dropbox, or similar, read [docs/SYNC.md](docs/SYNC.md) first: it works only with one device open at a time.
+Driftleaf has no built-in sync. An Android app is in testing; branches move between it and your computers as encrypted backups, as [docs/SYNC.md](docs/SYNC.md#is-there-a-mobile-app) explains. If you keep a branch in Syncthing, Dropbox, or similar, read [docs/SYNC.md](docs/SYNC.md) first: it works only with one device open at a time.
 
 ### Getting Your Notes Out
 

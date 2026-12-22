@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Button, Card, Input, Modal } from "@aetherAssembly/ui";
-import type { VaultRecoveryReport, VaultTemplateId } from "../../shared/ipc";
+import type { BranchListEntry, VaultRecoveryReport, VaultTemplateId } from "../../shared/ipc";
+import { isAndroid } from "../lib/android";
 
 interface UnlockScreenProps {
   onUnlocked: (recovery?: VaultRecoveryReport) => void;
@@ -18,9 +19,17 @@ export function UnlockScreen({ onUnlocked, version }: UnlockScreenProps) {
   const [confirmingNoRecovery, setConfirmingNoRecovery] = useState(false);
   const [acknowledgedNoRecovery, setAcknowledgedNoRecovery] = useState(false);
 
+  // Android keeps branches in the app's own storage and lists them here, in place of the
+  // folder pickers the desktop app uses.
+  const branchApi = isAndroid ? window.driftleaf.branches : undefined;
+  const [branchList, setBranchList] = useState<BranchListEntry[]>([]);
+  const [namingBranch, setNamingBranch] = useState(false);
+  const [newBranchName, setNewBranchName] = useState("");
+
   useEffect(() => {
     void window.driftleaf.settings.read().then((s) => setLastVaultPath(s.lastVaultPath));
-  }, []);
+    if (branchApi) void branchApi.list().then(setBranchList);
+  }, [branchApi]);
 
   async function openLegacyVault(path: string) {
     setBusy(true);
@@ -40,6 +49,42 @@ export function UnlockScreen({ onUnlocked, version }: UnlockScreenProps) {
   async function choosePath(next: "create" | "unlock") {
     const picked = await window.driftleaf.vault.pickDirectory();
     if (!picked) return;
+    await openFolder(picked, next);
+  }
+
+  async function refreshBranchList() {
+    if (branchApi) setBranchList(await branchApi.list());
+  }
+
+  async function createListedBranch() {
+    if (!branchApi) return;
+    setError(null);
+    try {
+      const folder = await branchApi.createFolder(newBranchName);
+      setNamingBranch(false);
+      setNewBranchName("");
+      await openFolder(folder, "create");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not create the branch folder");
+    }
+  }
+
+  async function importListedBranch() {
+    if (!branchApi) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const imported = await branchApi.importArchive();
+      await refreshBranchList();
+      if (imported) await openFolder(imported, "unlock");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not import the branch");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openFolder(picked: string, next: "create" | "unlock") {
     setError(null);
 
     if (next === "unlock") {
@@ -100,7 +145,75 @@ export function UnlockScreen({ onUnlocked, version }: UnlockScreenProps) {
   return (
     <div className="unlock-screen">
       <Card header={<h1>Driftleaf</h1>}>
-        {!mode ? (
+        {!mode && branchApi ? (
+          namingBranch ? (
+            <form
+              className="unlock-screen__branches"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void createListedBranch();
+              }}
+            >
+              <Input
+                label="Branch name"
+                autoFocus
+                value={newBranchName}
+                onChange={(e) => setNewBranchName(e.target.value)}
+                error={error ?? undefined}
+              />
+              <div className="unlock-screen__actions">
+                <Button type="submit" variant="primary">
+                  Continue
+                </Button>
+                <Button type="button" variant="ghost" onClick={() => setNamingBranch(false)}>
+                  Back
+                </Button>
+              </div>
+            </form>
+          ) : (
+            <div className="unlock-screen__branches">
+              {branchList.length > 0 ? (
+                <ul className="unlock-screen__branch-list" aria-label="Branches on this device">
+                  {branchList.map((branch) => (
+                    <li key={branch.path}>
+                      <Button
+                        variant="secondary"
+                        loading={busy}
+                        onClick={() => void openFolder(branch.path, "unlock")}
+                      >
+                        {branch.name}
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="unlock-screen__template-hint">
+                  No branches on this device yet. Create one, or import a branch .zip from
+                  another device.
+                </p>
+              )}
+              {error && (
+                <p className="settings__error" role="alert">
+                  {error}
+                </p>
+              )}
+              <div className="unlock-screen__actions">
+                <Button
+                  variant={branchList.length > 0 ? "secondary" : "primary"}
+                  onClick={() => {
+                    setError(null);
+                    setNamingBranch(true);
+                  }}
+                >
+                  Create a new branch
+                </Button>
+                <Button variant="ghost" loading={busy} onClick={() => void importListedBranch()}>
+                  Import a branch (.zip)
+                </Button>
+              </div>
+            </div>
+          )
+        ) : !mode ? (
           <div className="unlock-screen__actions">
             {lastVaultPath && (
               <Button
@@ -129,7 +242,9 @@ export function UnlockScreen({ onUnlocked, version }: UnlockScreenProps) {
               void submit();
             }}
           >
-            <p className="unlock-screen__path">{rootPath}</p>
+            <p className="unlock-screen__path">
+              {branchApi ? rootPath?.split("/").pop() : rootPath}
+            </p>
             {mode === "create" && (
               <label className="unlock-screen__template">
                 Branch template

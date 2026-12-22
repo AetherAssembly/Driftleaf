@@ -7,6 +7,7 @@ import {
   type UpdateStatus,
 } from "../../shared/ipc";
 import { SecuritySettings } from "./SecuritySettings";
+import { isAndroid, screenshotsAllowed as storedScreenshotsAllowed, setScreenshotsAllowed } from "../lib/android";
 
 type SettingsTab = "appearance" | "editor" | "data" | "updates" | "vault" | "about";
 
@@ -49,6 +50,7 @@ export function SettingsModal({
   const [personalizationStatus, setPersonalizationStatus] = useState<string | null>(null);
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [tab, setTab] = useState<SettingsTab>("appearance");
+  const [screenshotsAllowed, setScreenshotsAllowedState] = useState(storedScreenshotsAllowed);
   const fontDebounce = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autosaveDebounce = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -490,6 +492,20 @@ export function SettingsModal({
                 </div>
               )}
               <SecuritySettings settings={settings} onPatch={(update) => void patchSettings(update)} />
+              {isAndroid && (
+                <label className="settings__check-row">
+                  <input
+                    type="checkbox"
+                    checked={screenshotsAllowed}
+                    onChange={(event) => {
+                      setScreenshotsAllowedState(event.target.checked);
+                      setScreenshotsAllowed(event.target.checked);
+                    }}
+                  />
+                  Allow screenshots, screen recording, and note previews in recent apps on this
+                  device
+                </label>
+              )}
               <div className="settings__tools-card">
                 <div>
                   <strong>Diagnostics &amp; Branch Health</strong>

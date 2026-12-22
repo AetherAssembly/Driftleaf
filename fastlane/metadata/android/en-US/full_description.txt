@@ -1,0 +1,28 @@
+Driftleaf is a private, local-first notes app. Your notes stay on your phone, encrypted with a passphrase only you know. There are no accounts and no cloud sync.
+
+<b>Private by design</b>
+<ul>
+<li>Every note, database, and attachment is encrypted on the device.</li>
+<li>Screenshots and the recent-apps preview are blocked unless you allow them.</li>
+<li>Driftleaf locks itself after the time you choose in the background.</li>
+<li>The only requests it makes on its own are an optional check for announcements, which one setting turns off.</li>
+</ul>
+
+<b>Write and organize</b>
+<ul>
+<li>Markdown that renders as you type: headings, links, math, code with syntax highlighting, and Mermaid diagrams.</li>
+<li>Link notes with [[Note title]] and see the connections in a graph.</li>
+<li>Databases with table, board, calendar, and timeline views.</li>
+<li>A canvas to arrange notes and databases visually.</li>
+<li>Note history, and a Trash that keeps deleted items recoverable.</li>
+</ul>
+
+<b>Move between devices yourself</b>
+Driftleaf has no sync. Save a branch as an encrypted .zip backup, and import it on another phone or open it in Driftleaf for Linux, macOS, or Windows. Export everything as plain Markdown, CSV, and JSON whenever you want to leave.
+
+<b>Quick capture</b>
+Long-press the app icon for Quick capture, or share text from any app to Driftleaf.
+
+Extensions run on a separate screen with no network access, and only read what you grant them.
+
+Driftleaf is free software under the GNU AGPL v3.

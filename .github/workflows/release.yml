@@ -259,6 +259,88 @@ jobs:
             gh release upload "$TAG" "$f" --clobber
           done
 
+  # The Android APK (a test build for now). It does not hold up the desktop release: a
+  # failure here leaves the release without an APK rather than unpublished. Signing uses the
+  # ANDROID_KEYSTORE_* secrets; without them the APK cannot be installed, so none is uploaded.
+  build-android:
+    name: Build & upload (Android)
+    needs: create-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+          registry-url: https://npm.pkg.github.com
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      # GitHub's Ubuntu runners include the Android SDK, an NDK, and Java 21.
+      - name: Android SDK packages
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37" "build-tools;36.0.0" > /dev/null
+
+      - name: Install
+        run: npm ci
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set package version from release tag
+        env:
+          TAG: ${{ needs.create-release.outputs.tag }}
+        run: node scripts/tauri/version.mjs "${TAG#v}" --allow-same
+
+      - name: Keystore
+        id: keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [[ -z "$KEYSTORE_BASE64" ]]; then
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret: building an unsigned APK, which will not be uploaded."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/driftleaf-release.jks"
+            echo "DRIFTLEAF_KEYSTORE_FILE=$RUNNER_TEMP/driftleaf-release.jks" >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build APK
+        env:
+          DRIFTLEAF_DISTRIBUTION: github
+          DRIFTLEAF_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          DRIFTLEAF_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          DRIFTLEAF_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: npm run android:build
+
+      - name: Upload to release
+        if: steps.keystore.outputs.signed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.create-release.outputs.tag }}
+        run: |
+          apk=src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk
+          out="Driftleaf_${TAG#v}_android.apk"
+          cp "$apk" "$out"
+          gh release upload "$TAG" "$out" --clobber
+
+      - name: Remove keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/driftleaf-release.jks"
+
   publish-release:
     name: Publish release
     needs: [create-release, build]

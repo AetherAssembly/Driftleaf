@@ -22,7 +22,7 @@ struct AnnouncementItem {
 }
 
 async fn fetch_latest_item() -> Result<Option<AnnouncementItem>, String> {
-    let mut response = reqwest::Client::builder()
+    let mut response = crate::http_client()
         .timeout(FEED_TIMEOUT)
         .build()
         .map_err(|e| e.to_string())?

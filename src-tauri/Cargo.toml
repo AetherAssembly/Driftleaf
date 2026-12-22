@@ -1,6 +1,6 @@
 [package]
 name = "driftleaf"
-version = "0.9.1"
+version = "0.9.2"
 description = "So your thoughts don't drift. A local-first, encrypted-by-default notes app."
 authors = ["AetherAssembly"]
 edition = "2021"
@@ -15,7 +15,6 @@ tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["sync", "rt-multi-thread", "macros", "time"] }
-tauri-plugin-global-shortcut = "2"
 tauri-plugin-opener = "2"
 # For unsigned-build release discovery (B10): a plain GitHub releases lookup, independent of
 # the signed/auto-install path above, which tauri-plugin-updater already pulls in — these
@@ -29,8 +28,24 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 semver = "1"
 driftleaf-core = { path = "../crates/driftleaf-core" }
 
+# Desktop only: Android and iOS have no system-wide keyboard shortcuts.
+# Android only: reqwest's default certificate check (rustls-platform-verifier) has to be
+# set up through JNI before its first use on Android, and panics otherwise. The app gives
+# reqwest Mozilla's root certificates there instead (see http_client in lib.rs).
+[target.'cfg(target_os = "android")'.dependencies]
+webpki-root-certs = "1"
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-global-shortcut = "2"
+
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
+
+# The app is a library so Android can load it (cdylib/staticlib); the desktop binary is a
+# thin wrapper around driftleaf_lib::run().
+[lib]
+name = "driftleaf_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
 
 [[bin]]
 name = "driftleaf"

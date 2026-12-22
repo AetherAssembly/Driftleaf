@@ -1,16 +1,19 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@aetherAssembly/ui";
+import { isAndroid } from "../lib/android";
 import { useFocusTrap } from "../lib/focusTrap";
 
 interface QuickCaptureProps {
   open: boolean;
   onCapture: (content: string) => Promise<boolean>;
   onClose: () => void;
+  // Text to start with, such as text shared to Driftleaf from another Android app.
+  initialText?: string;
 }
 
 // Minimal overlay for the Ctrl+Shift+N global hotkey: no title, no folder picker, just
 // text in and Ctrl+Enter to save — friction is the enemy of "jot this down before I forget."
-export function QuickCapture({ open, onCapture, onClose }: QuickCaptureProps) {
+export function QuickCapture({ open, onCapture, onClose, initialText = "" }: QuickCaptureProps) {
   const [text, setText] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -21,10 +24,12 @@ export function QuickCapture({ open, onCapture, onClose }: QuickCaptureProps) {
 
   useEffect(() => {
     if (open) {
-      setText("");
+      setText(initialText);
       setSubmitting(false);
       requestAnimationFrame(() => textareaRef.current?.focus());
     }
+    // Only when it opens: later changes to initialText must not replace what was typed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   useEffect(() => {
@@ -73,7 +78,7 @@ export function QuickCapture({ open, onCapture, onClose }: QuickCaptureProps) {
         />
         <div className="quick-capture__footer">
           <span className="quick-capture__hint" aria-live="polite">
-            {submitting ? "Saving…" : "Ctrl/Cmd+Enter to save · Esc to cancel"}
+            {submitting ? "Saving…" : isAndroid ? "Back to cancel" : "Ctrl/Cmd+Enter to save · Esc to cancel"}
           </span>
           <Button variant="primary" size="sm" onClick={() => void submit()} disabled={submitting}>
             Save note

@@ -4,7 +4,10 @@ dist-electron/
 dist-tauri-frontend/
 release/
 src-tauri/target/
-src-tauri/gen/
+# Tauri regenerates the capability schemas on every build. The Android project under
+# src-tauri/gen/android is source (it holds Driftleaf's Kotlin code) and is committed; its own
+# .gitignore files leave out build output.
+src-tauri/gen/schemas/
 *.log
 *.tsbuildinfo
 .DS_Store
@@ -26,3 +29,12 @@ docs/packaging/aur/src/
 docs/packaging/aur/*.pkg.tar.*
 docs/packaging/aur/Driftleaf_*.deb
 docs/packaging/aur/LICENSE-*
+
+# Android signing keys. The release keystore lives outside the repo and in GitHub secrets;
+# never commit one.
+*.jks
+*.keystore
+keystore.properties
+
+# IDE settings (Android Studio / IntelliJ recreate this folder)
+.idea/

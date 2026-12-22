@@ -5,7 +5,7 @@
 //   node scripts/dev/web-harness.mjs          # then open the printed URL
 //
 // What it is: a tiny HTTP server that stands in for the Rust shell. It spawns
-// sidecar/index.mjs exactly the way src-tauri/src/main.rs does and answers the same command
+// sidecar/index.mjs exactly the way src-tauri/src/lib.rs does and answers the same command
 // names the Tauri bridge (src/tauri-bridge/index.ts) invokes, plus a script that installs a
 // minimal `window.__TAURI_INTERNALS__` so that bridge loads unmodified. It also starts Vite
 // with DRIFTLEAF_WEB_HARNESS set, which makes vite.config.mts inject that script.
@@ -109,7 +109,7 @@ function sidecarCall(method, args = []) {
   return new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
 }
 
-// ---- the commands src-tauri/src/main.rs registers, with dialogs replaced by fixed paths ----
+// ---- the commands src-tauri/src/lib.rs registers, with dialogs replaced by fixed paths ----
 const updateStatus = () => ({
   state: "unsupported",
   currentVersion: version,

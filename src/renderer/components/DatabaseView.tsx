@@ -1412,6 +1412,13 @@ export function DatabaseView({ databaseId, onDeleted, onRenamed }: DatabaseViewP
                     .map((row) => (
                       <article className="database__board-card" key={row.id}>
                         <strong>{titleProperty ? cellText(propertyValue(row, titleProperty)) : "Untitled"}</strong>
+                        {/* The column comes from this property, which the card's other fields
+                            leave out; changing it here moves the card to that column. A
+                            select works the same with a mouse, a keyboard, or a finger. */}
+                        <div className="database__board-move">
+                          <small>{groupProperty.type === "checkbox" ? groupProperty.name : "Move to"}</small>
+                          {renderCell(row.id, groupProperty)}
+                        </div>
                         {data.properties
                           .filter((property) => property.id !== titleProperty?.id && property.id !== groupProperty.id)
                           .slice(0, 3)

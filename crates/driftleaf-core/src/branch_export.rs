@@ -182,7 +182,7 @@ fn write_new_file(path: &Path, data: &[u8]) -> Result<(), String> {
 // Archives everything under `directory` into `zip_path`, under one top-level folder named
 // `top`. Entries are written in sorted order so the archive's listing is stable, and empty
 // folders are kept as directory entries.
-fn zip_directory(directory: &Path, top: &str, zip_path: &Path) -> Result<(), String> {
+pub(crate) fn zip_directory(directory: &Path, top: &str, zip_path: &Path) -> Result<(), String> {
     use zip::write::SimpleFileOptions;
     fn walk(dir: &Path, relative: &str, entries: &mut Vec<(String, std::path::PathBuf, bool)>) -> Result<(), String> {
         let mut children: Vec<_> = fs::read_dir(dir).map_err(|e| e.to_string())?.flatten().collect();

@@ -1,7 +1,7 @@
 # Sync, Multiple Devices, and Mobile
 
-Driftleaf has no built-in sync and no mobile app. A branch is one encrypted
-folder on one computer, and nothing in the app sends it anywhere. This page
+Driftleaf has no built-in sync. A branch is one encrypted folder on one
+device, and nothing in the app sends it anywhere. This page
 explains what that means in practice and what does and does not work if you
 move or sync the folder yourself.
 
@@ -13,7 +13,26 @@ off-by-default feature; it has not been started and has no date.
 
 ## Is there a mobile app?
 
-No. Driftleaf runs on Linux, macOS, and Windows.
+There is an Android app, in testing. Driftleaf runs on Linux, macOS, Windows, and
+Android. There is no iOS app.
+
+On Android, branches live in the app's own private storage instead of a folder
+you choose, and the app lists them when it starts. Other apps, sync tools, and
+file managers cannot reach them. To move a branch between a phone and another
+device, carry an encrypted backup across by hand:
+
+- **Computer to phone:** create a backup on the computer (**Settings → Branch →
+  Diagnostics & Branch Health → Create backup**), zip the backup folder, and copy
+  the `.zip` to the phone. In Driftleaf on the phone, choose **Import a branch
+  (.zip)** and pick it.
+- **Phone to computer or another phone:** on the phone, **Create backup** saves
+  the branch as one encrypted `.zip` wherever you choose. Import it on another
+  phone the same way, or unzip it on a computer and open the folder inside with
+  **Open an existing branch**.
+
+The backup stays encrypted the whole way and opens with the same passphrase.
+As with two computers, the copies are separate branches from then on: changes
+made on one do not reach the other.
 
 ## Can I keep a branch in Syncthing, Dropbox, iCloud Drive, a NAS, or similar?
 
@@ -66,10 +85,11 @@ Practical advice if you do this anyway:
   Health → Create backup**. A sync tool copies mistakes and corruption as
   faithfully as it copies everything else.
 
-## What is the supported way to use Driftleaf on a second computer?
+## What is the supported way to use Driftleaf on a second computer or a phone?
 
 Move a copy by hand: create a backup on the first computer, copy the backup
-folder to the second, and open it there. Treat the two as separate branches
+folder to the second, and open it there. For a phone, see
+[Is there a mobile app?](#is-there-a-mobile-app). Treat the two as separate branches
 from then on, or always carry the whole folder across in one direction.
 
 ## I changed my passphrase. What about my other copies?

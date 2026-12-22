@@ -3,7 +3,7 @@
 %global debug_package %{nil}
 
 Name:           driftleaf
-Version:        0.9.1
+Version:        0.9.2
 Release:        1%{?dist}
 Summary:        A local-first encrypted notes, graph, and database app
 License:        AGPL-3.0-or-later
@@ -84,6 +84,13 @@ install -Dm644 %{_builddir}/LICENSE %{buildroot}%{_datadir}/licenses/%{name}/LIC
 %{_datadir}/icons/hicolor/256x256@2/apps/driftleaf.png
 
 %changelog
+* Mon Dec 21 2026 AetherAssembly <support@aetherassembly.org> - 0.9.2-1
+- Add a Move to picker on database board cards, so a card can change columns
+  without switching to the Table view.
+- Fix unlocking after the app's page reloads while a branch is open.
+- Update Mermaid to 13; labels with brackets or parentheses must now be quoted.
+- Update Tauri to 2.13.1, rusqlite to 0.44, and other dependencies.
+
 * Fri Dec 11 2026 AetherAssembly <support@aetherassembly.org> - 0.9.1-1
 - Update serde_json to fix three upstream security advisories, including a
   stack overflow when parsing untrusted JSON.

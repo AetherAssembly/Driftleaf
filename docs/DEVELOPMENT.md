@@ -7,6 +7,7 @@ Everything you need to build, test, and package Driftleaf locally.
 - [Prerequisites](#prerequisites)
 - [Local Development](#local-development)
 - [Building Packages](#building-packages)
+- [Android](#android)
 - [Platform-Specific Requirements](#platform-specific-requirements)
 - [Troubleshooting](#troubleshooting)
 
@@ -186,7 +187,7 @@ See [docs/UPDATES.md](UPDATES.md) for updater status.
 ### Versioning during development
 
 ```sh
-node scripts/tauri/version.mjs <version>   # any version above the current one, e.g. 0.9.2
+node scripts/tauri/version.mjs <version>   # any version above the current one, e.g. 0.9.3
 ```
 
 Syncs `package.json`/`package-lock.json`/`src-tauri/tauri.conf.json`/`Cargo.toml`/
@@ -238,6 +239,77 @@ WEBKIT_DISABLE_COMPOSITING_MODE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_
 These variables allowed native Wayland rendering on a tested CachyOS/NVIDIA system without
 forcing X11. They are a workaround to test on affected hardware, not a default for every
 Linux system.
+
+---
+
+## Android
+
+The Android app is the same Tauri shell and Rust core, built as a library
+(`src-tauri/src/lib.rs`; `main.rs` is only the desktop entry point). The Android
+project is `src-tauri/gen/android`. Tauri generated it, but it holds Driftleaf's own
+Kotlin code, so it is committed:
+
+| File | What it does |
+| ---- | ------------ |
+| `MainActivity.kt` | Edge-to-edge insets, the back button, pause/resume, the screenshot guard, quick capture and shared text |
+| `FilesPlugin.kt` | Copies picked files into the cache and finished exports out to where the user chose (Android pickers return `content://` URIs, not paths) |
+| `ExtensionHost.kt` | Runs each extension on a screen of its own, in a WebView with no Tauri bridge and no network |
+
+The renderer's side is `src/renderer/lib/android.ts`; the Rust side is
+`src-tauri/src/android_files.rs` and the `cfg(mobile)` branches in `lib.rs` and
+`extensions.rs`. Branches live under `branches/` in the app's private storage
+(`crates/driftleaf-core/src/branch_archive.rs`).
+
+### Requirements
+
+- Android SDK with platform 37 and build-tools 36, an NDK, and JDK 17 or newer (21
+  is tested). Android Studio installs all of these, or use the command-line tools.
+- Rust targets: `rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android`
+- Environment: `ANDROID_HOME` (the SDK), `NDK_HOME` (the NDK inside it), and
+  `JAVA_HOME` in the shell that runs the `npm run` commands. Android Studio does
+  not need them: when its build runs the Rust step, the Gradle task
+  (`buildSrc/.../BuildTask.kt`) finds the NDK from `NDK_HOME` or the SDK in
+  `local.properties` and points Cargo at its compiler and linker.
+
+### Running it
+
+```sh
+npm run android:dev              # builds, installs, and live-reloads on a running emulator or a USB-connected phone
+npm run tauri android dev -- --open   # the same, opening the project in Android Studio
+```
+
+If the command finishes building but never installs on an emulator, the emulator was
+started with `-no-boot-anim`: before installing, the Tauri CLI waits for the boot
+animation to report that it stopped, which then never happens. Start emulators from
+Android Studio's Device Manager, or without that flag. Phones are not affected.
+
+When running from Android Studio, keep `npm run android:dev` running (Studio's build
+asks it for the build options) and pick the build variant for the device:
+`x86_64Debug` for an emulator, `arm64Debug` for a phone.
+
+The web inspector in Chrome (`chrome://inspect`) attaches to debug builds. Debug
+builds block screenshots like release builds do; turn on **Settings → Branch → Allow
+screenshots** to capture the screen.
+
+### Release builds
+
+```sh
+npm run android:build            # release APK for arm64, armv7 and x86_64
+```
+
+The APK is in `src-tauri/gen/android/app/build/outputs/apk/universal/release/`. It is
+signed if a keystore is configured, by environment variables
+(`DRIFTLEAF_KEYSTORE_FILE`, `DRIFTLEAF_KEYSTORE_PASSWORD`, `DRIFTLEAF_KEY_ALIAS`,
+`DRIFTLEAF_KEY_PASSWORD`) or by a properties file outside the repository named by
+`DRIFTLEAF_KEYSTORE_PROPERTIES` (keys `storeFile`, `storePassword`, `keyAlias`,
+`keyPassword`). Never commit a keystore. The release workflow builds and uploads the
+APK when the `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
+`ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` secrets exist.
+
+`DRIFTLEAF_DISTRIBUTION=fdroid` or `=play` at build time turns off the app's own
+release check, since those stores handle updates. The GitHub APK (`github`, the
+default) tells the user about new releases with a link. The F-Droid listing text is in
+`fastlane/metadata/android/en-US`.
 
 ---
 
