@@ -1,7 +1,7 @@
 //! Branch creation, ported from createVault() in src/main/vault.ts, plus the built-in
 //! sample extensions. The welcome note, starter templates, and sample extensions are data
 //! files generated from the TypeScript source; create-interop.mjs fails if the two drift.
-use crate::mutation::Branch;
+use crate::mutation::{write_file_atomic, Branch};
 use crate::{derive_key, encrypt, random_hex, random_uuid_v4, Key, DRIFTLEAF_DIR};
 use serde_json::{json, Value};
 use std::{fs, io::ErrorKind, path::Path};
@@ -57,17 +57,25 @@ pub fn create_branch(root: &Path, passphrase: &str, template_id: &str) -> Result
         }
         Err(error) => return Err(error.to_string()),
     }
+    // This call made the private folder, so if a later step fails (a full disk, say) it can
+    // remove it again. Left behind half-made, it could be neither opened nor created over.
+    fill_new_branch(root, &private, passphrase, &template).inspect_err(|_| {
+        let _ = fs::remove_dir_all(&private);
+    })
+}
+
+fn fill_new_branch(root: &Path, private: &Path, passphrase: &str, template: &Value) -> Result<Branch, String> {
     fs::create_dir(private.join("notes")).map_err(|e| e.to_string())?;
 
     let salt_hex = random_hex(16);
     let key: Key = derive_key(passphrase, &hex::decode(&salt_hex).map_err(|e| e.to_string())?)?;
     let config = json!({ "version": 1, "kdf": "scrypt", "saltHex": salt_hex });
-    fs::write(
-        private.join("vault.json"),
-        serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
-    fs::write(private.join("canary.enc"), encrypt(CANARY_TEXT, &key)?).map_err(|e| e.to_string())?;
+    // Synced to disk like every other branch file: without the salt nothing can be decrypted.
+    write_file_atomic(
+        &private.join("vault.json"),
+        serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?.as_bytes(),
+    )?;
+    write_file_atomic(&private.join("canary.enc"), &encrypt(CANARY_TEXT, &key)?)?;
 
     let canvas_id = random_uuid_v4();
     let mut branch = Branch {

@@ -274,7 +274,9 @@ impl Service {
         }
         let lock = BranchLock::acquire(Path::new(root))?;
         let (branch, result) = load(&lock.root)?;
-        self.settings.patch(&json!({ "lastVaultPath": lock.root.to_string_lossy() }))?;
+        // Only remembers which branch to offer next time: a full or read-only settings folder
+        // must not keep anyone out of their notes.
+        let _ = self.settings.patch(&json!({ "lastVaultPath": lock.root.to_string_lossy() }));
         let index = SearchIndex::open()?;
         index.build_from_branch(&branch)?;
         self.extension_contexts.clear();
@@ -937,5 +939,33 @@ mod tests {
         let error = service.call("attachments.read", &[json!(id)]).unwrap_err();
         assert!(error.contains("Save a copy instead"), "{error}");
         fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn a_branch_opens_even_when_the_app_settings_cannot_be_saved() {
+        let (mut service, branch, base) = open_service();
+        service.call("vault.lock", &[]).unwrap();
+        // A file where the settings folder should be makes every settings write fail.
+        let blocked = base.join("blocked");
+        fs::write(&blocked, b"").unwrap();
+        let mut service = Service::new(blocked, "test");
+        service
+            .call("vault.unlock", &[json!(branch.to_string_lossy()), json!("pass")])
+            .unwrap();
+        assert!(service.call("notes.list", &[]).is_ok());
+        drop(service);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_long_extension_name_that_is_not_ascii_is_shortened_not_refused() {
+        let (mut service, _branch, base) = open_service();
+        let summary = service.install_extension(&"拡".repeat(150), "1;").unwrap();
+        assert_eq!(summary["name"].as_str().unwrap().encode_utf16().count(), 100);
+        // Characters outside the BMP are two units each, as in the Node reference.
+        let summary = service.install_extension(&"🌿".repeat(80), "1;").unwrap();
+        assert_eq!(summary["name"].as_str().unwrap().encode_utf16().count(), 100);
+        drop(service);
+        fs::remove_dir_all(base).unwrap();
     }
 }

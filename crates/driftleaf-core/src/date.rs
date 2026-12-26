@@ -103,7 +103,7 @@ pub(crate) fn parse_iso(text: &str) -> Option<i64> {
             ss = match seconds_part.split_once('.') {
                 Some((seconds, fraction)) => {
                     let padded = format!("{fraction:0<3}");
-                    ms = padded[..3.min(padded.len())].parse().ok()?;
+                    ms = padded.get(..3)?.parse().ok()?;
                     seconds.parse().ok()?
                 }
                 None => seconds_part.parse().ok()?,
@@ -143,5 +143,11 @@ mod tests {
     fn add_months_wraps_years() {
         assert_eq!(add_months(2024, 11, 3), (2025, 2));
         assert_eq!(add_months(2024, 2, -3), (2023, 11));
+    }
+
+    #[test]
+    fn a_fraction_that_is_not_ascii_is_rejected() {
+        assert_eq!(parse_iso("2024-01-01T00:00:00.aaé"), None);
+        assert_eq!(parse_iso("2024-01-01T00:00:00.5"), Some(1_704_067_200_500));
     }
 }

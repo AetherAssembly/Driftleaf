@@ -521,8 +521,18 @@ impl Branch {
     /// `.zip` archives are expanded, and `.csv`/other `.json` files become databases.
     /// One bad file never aborts the rest of the batch.
     pub fn import_files(&mut self, file_paths: &[impl AsRef<Path>], target_folder: &str) -> ImportResult {
+        let (mut result, saved) =
+            self.in_manifest_batch(|branch| branch.import_each_file(file_paths, target_folder));
+        if let Err(error) = saved {
+            // The notes are on disk and in memory; the next change saves the index again,
+            // and unlocking recovers any that this left out.
+            result.skipped.push(format!("The branch index could not be saved ({error})"));
+        }
+        result
+    }
+
+    fn import_each_file(&mut self, file_paths: &[impl AsRef<Path>], target_folder: &str) -> ImportResult {
         let mut result = ImportResult { imported: Vec::new(), imported_databases: Vec::new(), skipped: Vec::new() };
-        self.begin_manifest_batch();
         for file_path in file_paths {
             let file_path = file_path.as_ref();
             let base_name = file_path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -663,11 +673,6 @@ impl Branch {
             if let Err(message) = outcome {
                 result.skipped.push(format!("{base_name} ({message})"));
             }
-        }
-        if let Err(error) = self.end_manifest_batch() {
-            // The notes are on disk and in memory; the next change saves the index again,
-            // and unlocking recovers any that this left out.
-            result.skipped.push(format!("The branch index could not be saved ({error})"));
         }
         result
     }
@@ -903,14 +908,15 @@ impl Branch {
         if safe_name.is_empty() {
             return Err("Template name is invalid".into());
         }
-        self.begin_manifest_batch();
-        let result = self.import_zip_entries_with(
-            zip_archive,
-            &format!("{safe_name}.zip"),
-            &format!("Community templates/{safe_name}"),
-            false,
-        );
-        self.end_manifest_batch()?;
+        let (result, saved) = self.in_manifest_batch(|branch| {
+            branch.import_zip_entries_with(
+                zip_archive,
+                &format!("{safe_name}.zip"),
+                &format!("Community templates/{safe_name}"),
+                false,
+            )
+        });
+        saved?;
         Ok(result.to_json())
     }
 }
@@ -1066,5 +1072,24 @@ mod tests {
         assert_eq!(on_disk(&temp), 123);
 
         std::fs::remove_dir_all(&temp).ok();
+    }
+
+    #[test]
+    fn a_batch_is_closed_and_saved_even_when_the_work_in_it_panics() {
+        let root = std::env::temp_dir().join(format!("driftleaf-batch-panic-{}", crate::random_hex(8)));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut branch = open_branch(&root, "pass");
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            branch.in_manifest_batch(|branch| {
+                branch.create_note("", "Before the panic").unwrap();
+                panic!("a bug in an importer");
+            })
+        }));
+        assert!(panicked.is_err());
+        branch.create_note("", "After the panic").unwrap();
+        // Read back from disk: neither note may still be waiting for a batch to end.
+        let reopened = Branch::open(&root, "pass").unwrap();
+        assert_eq!(reopened.manifest["notes"].as_array().unwrap().len(), 2);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

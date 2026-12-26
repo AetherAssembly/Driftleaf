@@ -11,7 +11,6 @@ import {
   open,
   readFile,
   realpath,
-  writeFile,
   rm,
   rename,
   rmdir,
@@ -1386,15 +1385,30 @@ export async function createVault(
     }
     throw error;
   }
+  try {
+    return await fillNewVault(rootPath, passphrase, template);
+  } catch (error) {
+    // This call made the private folder, so it can remove it again. Left behind half-made,
+    // it could be neither opened nor created over.
+    await rm(path.join(rootPath, DRIFTLEAF_DIR), { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+async function fillNewVault(
+  rootPath: string,
+  passphrase: string,
+  template: ReturnType<typeof getVaultTemplate>,
+): Promise<Vault> {
   await mkdir(path.join(rootPath, DRIFTLEAF_DIR, "notes"));
 
   const salt = generateSalt();
   const key = await deriveVaultKey(passphrase, salt);
   const config: VaultConfig = { version: 1, kdf: "scrypt", saltHex: salt.toString("hex") };
-  await writeFile(configPath(rootPath), JSON.stringify(config, null, 2), "utf-8");
+  await writeFileAtomic(configPath(rootPath), Buffer.from(JSON.stringify(config, null, 2), "utf-8"));
 
   const canary = encrypt(Buffer.from(CANARY_TEXT, "utf-8"), key);
-  await writeFile(canaryPath(rootPath), packPayload(canary));
+  await writeFileAtomic(canaryPath(rootPath), packPayload(canary));
 
   const workspaceCanvas = { id: randomUUID(), name: "Workspace", items: [] };
   const manifest: Manifest = {

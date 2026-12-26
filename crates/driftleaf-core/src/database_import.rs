@@ -150,7 +150,9 @@ fn looks_like_number(text: &str) -> bool {
 // heuristic, not a claim of full ISO-8601/RFC-2822 parity with V8's Date.parse.
 fn looks_like_parseable_date(value: &str) -> bool {
     let bytes = value.as_bytes();
-    if bytes.len() < 10 {
+    // The slices below are by byte, so the date part must be ASCII: slicing through the
+    // middle of a character panics.
+    if bytes.len() < 10 || !bytes[..10].is_ascii() {
         return false;
     }
     let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
@@ -597,4 +599,21 @@ pub fn parse_json_database(text: &str, title: &str) -> Result<ParsedDatabase, St
         }
     }
     make_database(title, &names, &source_rows, &hints)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_that_is_not_ascii_is_never_mistaken_for_a_date() {
+        // Ten or more bytes, with a character spanning the byte offsets a date is checked at.
+        for text in ["日本語のメモです", "aéééééééé", "202é-01-01x", "2024-01-0é"] {
+            assert!(!looks_like_parseable_date(text), "{text}");
+        }
+        let parsed = parse_csv_database("Name,Notes\nA,日本語のメモです\n", "Import").unwrap();
+        assert_eq!(parsed.properties[1]["type"], "text");
+        assert!(looks_like_parseable_date("2024-01-31"));
+        assert!(looks_like_parseable_date("2024-01-31T10:00:00 é"));
+    }
 }

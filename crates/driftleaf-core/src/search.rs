@@ -5,6 +5,7 @@ use crate::note_links::{map_wiki_links, resolve_wiki_link};
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 pub struct SearchIndex {
     conn: Connection,
@@ -125,6 +126,8 @@ impl SearchIndex {
 
         let nodes: Vec<(String, String, String)> =
             rows.iter().map(|(id, title, folder, _)| (id.clone(), title.clone(), folder.clone())).collect();
+        // Lowercased once here rather than once per pair of notes: this runs after every save.
+        let lowered_titles: Vec<String> = nodes.iter().map(|(_, title, _)| title.trim().to_lowercase()).collect();
         let mut edges: HashMap<(String, String), Value> = HashMap::new();
         let mut linked: HashSet<(String, String)> = HashSet::new();
         let mut unlinked_mentions: HashMap<(String, String), Value> = HashMap::new();
@@ -143,16 +146,16 @@ impl SearchIndex {
                 };
                 map_wiki_links(content, &mut transform)
             };
-            let searchable_text = strip_fences_and_inline_code(&plain_text);
-            for (note_id, title, _) in &nodes {
-                if note_id == row_id || title.trim().is_empty() {
+            let searchable_text = strip_fences_and_inline_code(&plain_text).to_lowercase();
+            for ((note_id, _, _), title) in nodes.iter().zip(&lowered_titles) {
+                if note_id == row_id || title.is_empty() {
                     continue;
                 }
                 let key = (row_id.clone(), note_id.clone());
                 if linked.contains(&key) {
                     continue;
                 }
-                if contains_word_boundary_match(&searchable_text, title.trim()) {
+                if contains_word_boundary_match(&searchable_text, title) {
                     unlinked_mentions.insert(key, json!({ "sourceId": row_id, "targetId": note_id }));
                 }
             }
@@ -196,8 +199,15 @@ fn sanitize_snippet(snippet: &str) -> String {
 }
 
 fn strip_fences_and_inline_code(text: &str) -> String {
-    let fenced = regex::Regex::new(r"(?s)```.*?```|~~~.*?~~~").unwrap().replace_all(text, " ");
-    regex::Regex::new(r"`[^`]*`").unwrap().replace_all(&fenced, " ").into_owned()
+    static FENCED: OnceLock<regex::Regex> = OnceLock::new();
+    static INLINE: OnceLock<regex::Regex> = OnceLock::new();
+    let fenced = FENCED
+        .get_or_init(|| regex::Regex::new(r"(?s)```.*?```|~~~.*?~~~").unwrap())
+        .replace_all(text, " ");
+    INLINE
+        .get_or_init(|| regex::Regex::new(r"`[^`]*`").unwrap())
+        .replace_all(&fenced, " ")
+        .into_owned()
 }
 
 fn is_word_char(c: char) -> bool {
@@ -207,26 +217,21 @@ fn is_word_char(c: char) -> bool {
 /// Approximates the reference implementation's
 /// `(?<![\p{L}\p{N}_])escapedTitle(?![\p{L}\p{N}_])` (case-insensitive) without a
 /// lookaround-capable regex engine: every case-insensitive occurrence of `needle`, checked
-/// against the characters immediately before/after it.
+/// against the characters immediately before/after it. Both arguments are already lowercase.
 fn contains_word_boundary_match(haystack: &str, needle: &str) -> bool {
-    if needle.is_empty() {
+    let Some(first) = needle.chars().next() else {
         return false;
-    }
-    let haystack_chars: Vec<char> = haystack.to_lowercase().chars().collect();
-    let needle_chars: Vec<char> = needle.to_lowercase().chars().collect();
-    if needle_chars.is_empty() || needle_chars.len() > haystack_chars.len() {
-        return false;
-    }
-    for start in 0..=(haystack_chars.len() - needle_chars.len()) {
-        if haystack_chars[start..start + needle_chars.len()] != needle_chars[..] {
-            continue;
-        }
-        let before_ok = start == 0 || !is_word_char(haystack_chars[start - 1]);
-        let after_index = start + needle_chars.len();
-        let after_ok = after_index == haystack_chars.len() || !is_word_char(haystack_chars[after_index]);
+    };
+    let mut from = 0;
+    while let Some(offset) = haystack[from..].find(needle) {
+        let start = from + offset;
+        let before_ok = !haystack[..start].chars().next_back().is_some_and(is_word_char);
+        let after_ok = !haystack[start + needle.len()..].chars().next().is_some_and(is_word_char);
         if before_ok && after_ok {
             return true;
         }
+        // One character on, not past the whole match: occurrences can overlap.
+        from = start + first.len_utf8();
     }
     false
 }
@@ -251,9 +256,13 @@ mod tests {
 
     #[test]
     fn word_boundary_match_respects_boundaries_and_case() {
-        assert!(contains_word_boundary_match("See the Driftleaf app", "driftleaf"));
-        assert!(!contains_word_boundary_match("DriftleafPro is different", "Driftleaf"));
-        assert!(contains_word_boundary_match("(Driftleaf)", "Driftleaf"));
+        assert!(contains_word_boundary_match("see the driftleaf app", "driftleaf"));
+        assert!(!contains_word_boundary_match("driftleafpro is different", "driftleaf"));
+        assert!(contains_word_boundary_match("(driftleaf)", "driftleaf"));
+        // A rejected occurrence must not hide a later or overlapping one, in any script.
+        assert!(contains_word_boundary_match("xa a a", "a a"));
+        assert!(contains_word_boundary_match("éphémère, été.", "été"));
+        assert!(!contains_word_boundary_match("étés", "été"));
     }
 
     #[test]

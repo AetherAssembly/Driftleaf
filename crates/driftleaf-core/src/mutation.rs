@@ -154,7 +154,20 @@ impl Branch {
         self.write_manifest_now()
     }
 
-    /// Opens a batch (see `write_manifest`). Pair it with `end_manifest_batch`.
+    /// Runs `work` inside a batch and closes it afterwards, even if `work` panics. The shell
+    /// survives a panic in a command, so a batch left open would go on deferring the index
+    /// writes of every later change.
+    pub(crate) fn in_manifest_batch<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> (T, Result<(), String>) {
+        self.begin_manifest_batch();
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(self)));
+        let closed = self.end_manifest_batch();
+        match outcome {
+            Ok(value) => (value, closed),
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    }
+
+    /// Opens a batch (see `write_manifest`). Use `in_manifest_batch`, which always closes it.
     pub(crate) fn begin_manifest_batch(&self) {
         use std::sync::atomic::Ordering;
         self.manifest_batch.pending.store(0, Ordering::Relaxed);
@@ -1228,11 +1241,13 @@ fn validate_canvas_state(state: &Value, notes: &[Value], databases: &[Value]) ->
         Ok(())
 }
 
+const EXTENSION_NAME_MAX_UNITS: usize = 100;
+
 fn validate_extension(extension: &Value) -> Result<(), String> {
     let valid = extension["id"].as_str().is_some_and(valid_id)
         && extension["name"]
             .as_str()
-            .is_some_and(|n| !n.trim().is_empty() && n.len() <= 100)
+            .is_some_and(|n| !n.trim().is_empty() && n.encode_utf16().count() <= EXTENSION_NAME_MAX_UNITS)
         && extension["source"]
             .as_str()
             .is_some_and(|s| s.len() <= EXTENSION_MAX_BYTES)
@@ -1411,7 +1426,16 @@ impl Branch {
         if source.trim().is_empty() {
             return Err("The selected extension file is empty".into());
         }
-        let trimmed: String = name.trim().chars().take(100).collect();
+        // Counted in UTF-16 units, like the Node reference and validate_extension().
+        let mut units = 0;
+        let trimmed: String = name
+            .trim()
+            .chars()
+            .take_while(|c| {
+                units += c.len_utf16();
+                units <= EXTENSION_NAME_MAX_UNITS
+            })
+            .collect();
         let final_name = if trimmed.is_empty() { "Extension" } else { &trimmed };
         let extension = json!({
             "id": random_uuid_v4(),

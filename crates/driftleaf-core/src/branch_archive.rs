@@ -53,7 +53,7 @@ fn folder_name(requested: &str) -> String {
         .map(|c| if c.is_alphanumeric() || " -_.".contains(c) { c } else { '-' })
         .take(64)
         .collect();
-    let trimmed = cleaned.trim().trim_start_matches('.').trim();
+    let trimmed = cleaned.trim_start_matches(|c: char| c == '.' || c.is_whitespace()).trim_end();
     if trimmed.is_empty() { "Branch".into() } else { trimmed.into() }
 }
 
@@ -253,5 +253,13 @@ mod tests {
         let again = new_branch_folder(&root, "  ").unwrap();
         assert_eq!(again.file_name().unwrap(), "Branch 2");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_new_branch_never_gets_a_hidden_folder_name() {
+        for requested in [". .foo", " . . foo", "...foo", " .foo "] {
+            assert_eq!(folder_name(requested), "foo", "{requested:?}");
+        }
+        assert_eq!(folder_name(". ."), "Branch");
     }
 }

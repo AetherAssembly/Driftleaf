@@ -172,7 +172,9 @@ export function createDriftleafService(host: ServiceHost): DriftleafService {
     try {
       const loaded = await load(branchLock.rootPath);
       vault = loaded.vault;
-      await host.settings.patchSettings({ lastVaultPath: branchLock.rootPath });
+      // Only remembers which branch to offer next time: a full or read-only settings folder
+      // must not keep anyone out of their notes.
+      await host.settings.patchSettings({ lastVaultPath: branchLock.rootPath }).catch(() => {});
       await openSession(vault);
       session.branchLock = branchLock;
       return loaded.result;
