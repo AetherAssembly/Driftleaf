@@ -7,6 +7,10 @@ interface GraphViewProps {
   onOpenNote: (id: string) => void;
 }
 
+// How far the pointer moves, in screen pixels, before a press becomes a pan. Without it the
+// slightest movement while clicking a note started a pan and the note did not open.
+const PAN_THRESHOLD_PX = 4;
+
 export function GraphView({ graph, focusedNoteId, onOpenNote }: GraphViewProps) {
   const [localOnly, setLocalOnly] = useState(false);
   const [search, setSearch] = useState("");
@@ -91,6 +95,9 @@ export function GraphView({ graph, focusedNoteId, onOpenNote }: GraphViewProps) 
       const dy = (event.clientY - previous.y) * unit;
       if (Math.abs(dx) + Math.abs(dy) > 0) {
         if (!svgRef.current?.hasPointerCapture(event.pointerId)) {
+          const moved = Math.hypot(event.clientX - previous.x, event.clientY - previous.y);
+          // `previous` is left where the press began, so the pan starts from there.
+          if (moved < PAN_THRESHOLD_PX) return;
           svgRef.current?.setPointerCapture(event.pointerId);
         }
         setView((current) => ({ ...current, x: current.x - dx, y: current.y - dy }));

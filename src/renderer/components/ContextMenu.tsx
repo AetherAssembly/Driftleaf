@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { useFocusTrap } from "../lib/focusTrap";
 
 export interface ContextMenuItem {
@@ -21,6 +21,15 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
   // into the menu and traps Tab there — previously Tab could escape into the sidebar/editor
   // behind it, and there was no Escape-to-close at all.
   useFocusTrap(menuRef, { active: true, onEscape: onClose });
+
+  // Kept on screen when opened near the right or bottom edge.
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    if (!menu) return;
+    const { width, height } = menu.getBoundingClientRect();
+    menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - width - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - height - 8))}px`;
+  }, [x, y]);
 
   useEffect(() => {
     function handleMouseDown(e: MouseEvent) {

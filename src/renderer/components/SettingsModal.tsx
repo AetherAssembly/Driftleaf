@@ -415,6 +415,7 @@ export function SettingsModal({
                   ? "Updates can be downloaded and installed in-app on this platform."
                   : "Updates are detected here and installed manually."}
               </p>
+              {settingsError && <p className="settings__error" role="alert">{settingsError}</p>}
             </section>
           )}
 
@@ -521,6 +522,7 @@ export function SettingsModal({
               <p className="settings__hint">
                 There is no passphrase reset. Keep a secure backup of your passphrase and branch.
               </p>
+              {settingsError && <p className="settings__error" role="alert">{settingsError}</p>}
             </section>
           )}
 

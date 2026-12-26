@@ -5,6 +5,24 @@ import type { Command, EditorView } from "@codemirror/view";
 // type Markdown, the same text a keyboard user writes by hand, so a note formatted on a
 // phone reads the same everywhere.
 
+// Whether `run` marker characters in a row include `mark`. One `_` is italic, two are bold
+// and three are both, so `_` counts only in an odd run; `**` needs at least two.
+function runHasMark(run: number, mark: string): boolean {
+  return mark.length === 1 ? run % 2 === 1 : run >= mark.length;
+}
+
+function leadingRun(text: string, character: string): number {
+  let count = 0;
+  while (text[count] === character) count++;
+  return count;
+}
+
+function trailingRun(text: string, character: string): number {
+  let count = 0;
+  while (text[text.length - 1 - count] === character) count++;
+  return count;
+}
+
 /**
  * Wraps each selection in `mark` (as in `**bold**`), or removes the marks when the
  * selection is already wrapped. With nothing selected it inserts a pair and puts the
@@ -14,9 +32,9 @@ export function toggleWrap(mark: string): Command {
   return (view) => {
     const { state } = view;
     const transaction = state.changeByRange((range) => {
-      const before = state.sliceDoc(range.from - mark.length, range.from);
-      const after = state.sliceDoc(range.to, range.to + mark.length);
-      if (before === mark && after === mark) {
+      const before = trailingRun(state.sliceDoc(Math.max(0, range.from - 4), range.from), mark[0]);
+      const after = leadingRun(state.sliceDoc(range.to, range.to + 4), mark[0]);
+      if (runHasMark(before, mark) && runHasMark(after, mark)) {
         return {
           changes: [
             { from: range.from - mark.length, to: range.from },
@@ -26,7 +44,11 @@ export function toggleWrap(mark: string): Command {
         };
       }
       const selected = state.sliceDoc(range.from, range.to);
-      if (selected.length >= mark.length * 2 && selected.startsWith(mark) && selected.endsWith(mark)) {
+      if (
+        selected.length > mark.length * 2 &&
+        runHasMark(leadingRun(selected, mark[0]), mark) &&
+        runHasMark(trailingRun(selected, mark[0]), mark)
+      ) {
         return {
           changes: { from: range.from, to: range.to, insert: selected.slice(mark.length, -mark.length) },
           range: EditorSelection.range(range.from, range.to - mark.length * 2),

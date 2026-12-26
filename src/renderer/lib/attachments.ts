@@ -74,21 +74,25 @@ export function loadAttachment(id: string): Promise<LoadedAttachment> {
   const key = id.toLowerCase();
   const cached = cache.get(key);
   if (cached) return cached;
-  const loading = (async (): Promise<LoadedAttachment> => {
+  const isCurrent = () => cache.get(key) === loading;
+  const loading: Promise<LoadedAttachment> = (async (): Promise<LoadedAttachment> => {
     // Details first: a large or non-image file is never decrypted just to draw a label.
     const meta = await window.driftleaf.attachments.meta(id);
     if (!isInlineImage(meta.mimeType) || meta.size > INLINE_PREVIEW_MAX_BYTES) {
       return { meta, imageUrl: null };
     }
     const { dataBase64 } = await window.driftleaf.attachments.read(id);
-    const imageUrl = URL.createObjectURL(await base64ToBlob(dataBase64, meta.mimeType));
+    const blob = await base64ToBlob(dataBase64, meta.mimeType);
+    // Released while loading (the note closed or the branch locked): keep nothing decrypted.
+    if (!isCurrent()) return { meta, imageUrl: null };
+    const imageUrl = URL.createObjectURL(blob);
     objectUrls.add(imageUrl);
     return { meta, imageUrl };
   })();
   cache.set(key, loading);
   // A failed load is not remembered, so the image can appear once the cause is fixed.
   loading.catch(() => {
-    if (cache.get(key) === loading) cache.delete(key);
+    if (isCurrent()) cache.delete(key);
   });
   return loading;
 }

@@ -47,9 +47,13 @@ export function UnlockScreen({ onUnlocked, version }: UnlockScreenProps) {
   }
 
   async function choosePath(next: "create" | "unlock") {
-    const picked = await window.driftleaf.vault.pickDirectory();
-    if (!picked) return;
-    await openFolder(picked, next);
+    setError(null);
+    try {
+      const picked = await window.driftleaf.vault.pickDirectory();
+      if (picked) await openFolder(picked, next);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not open that folder");
+    }
   }
 
   async function refreshBranchList() {
@@ -88,7 +92,13 @@ export function UnlockScreen({ onUnlocked, version }: UnlockScreenProps) {
     setError(null);
 
     if (next === "unlock") {
-      const needsPassphrase = await window.driftleaf.vault.hasPassphrase(picked);
+      let needsPassphrase: boolean;
+      try {
+        needsPassphrase = await window.driftleaf.vault.hasPassphrase(picked);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Could not open that folder");
+        return;
+      }
       if (!needsPassphrase) {
         await openLegacyVault(picked);
         return;
@@ -221,7 +231,7 @@ export function UnlockScreen({ onUnlocked, version }: UnlockScreenProps) {
                 loading={busy}
                 onClick={() => void openLegacyVault(lastVaultPath)}
               >
-                Reopen {lastVaultPath.split("/").pop()}
+                Reopen {lastVaultPath.split(/[\\/]/).pop()}
               </Button>
             )}
             <Button
@@ -234,6 +244,11 @@ export function UnlockScreen({ onUnlocked, version }: UnlockScreenProps) {
             <Button variant="secondary" loading={busy} onClick={() => choosePath("unlock")}>
               Open an existing branch
             </Button>
+            {error && (
+              <p className="settings__error" role="alert">
+                {error}
+              </p>
+            )}
           </div>
         ) : (
           <form
@@ -294,6 +309,9 @@ export function UnlockScreen({ onUnlocked, version }: UnlockScreenProps) {
                 variant="ghost"
                 onClick={() => {
                   setMode(null);
+                  // Neither belongs to whichever branch is chosen next.
+                  setPassphrase("");
+                  setError(null);
                   setAcknowledgedNoRecovery(false);
                 }}
               >

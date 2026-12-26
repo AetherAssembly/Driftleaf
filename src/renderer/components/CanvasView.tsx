@@ -45,6 +45,8 @@ export function CanvasView({
   // A card being dragged by touch or pen, which HTML drag and drop does not cover: its id,
   // where the pointer grabbed it relative to the card, and where it is now.
   const touchDrag = useRef<{ id: string; pointerId: number; offsetX: number; offsetY: number } | null>(null);
+  // Where the mouse grabbed the card being dragged, relative to its corner.
+  const mouseGrab = useRef({ x: 0, y: 0 });
   const [dragPosition, setDragPosition] = useState<{ id: string; x: number; y: number } | null>(null);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const active =
@@ -83,8 +85,8 @@ export function CanvasView({
 
   function moveItem(id: string, event: React.DragEvent<HTMLDivElement>) {
     const bounds = event.currentTarget.getBoundingClientRect();
-    const x = Math.max(0, Math.min(10_000, event.clientX - bounds.left + event.currentTarget.scrollLeft));
-    const y = Math.max(0, Math.min(10_000, event.clientY - bounds.top + event.currentTarget.scrollTop));
+    const x = Math.max(0, Math.min(10_000, event.clientX - bounds.left + event.currentTarget.scrollLeft - mouseGrab.current.x));
+    const y = Math.max(0, Math.min(10_000, event.clientY - bounds.top + event.currentTarget.scrollTop - mouseGrab.current.y));
     updateActiveItems(items.map((item) => (item.id === id ? { ...item, x, y } : item)));
   }
 
@@ -371,9 +373,11 @@ export function CanvasView({
                     : { left: item.x, top: item.y }
                 }
                 draggable
-                onDragStart={(event) =>
-                  event.dataTransfer.setData("application/driftleaf-canvas-item", item.id)
-                }
+                onDragStart={(event) => {
+                  const card = event.currentTarget.getBoundingClientRect();
+                  mouseGrab.current = { x: event.clientX - card.left, y: event.clientY - card.top };
+                  event.dataTransfer.setData("application/driftleaf-canvas-item", item.id);
+                }}
               >
                 <button
                   type="button"

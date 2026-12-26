@@ -230,6 +230,7 @@ export default function App() {
   const [trashOpen, setTrashOpen] = useState(false);
   const [attachmentsOpen, setAttachmentsOpen] = useState(false);
   const [trashCount, setTrashCount] = useState(0);
+  const captureDraft = useRef<{ key: string; id: string | null } | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Independent debounce timers share a durable-in-session draft queue. Failed
@@ -252,10 +253,21 @@ export default function App() {
   // already started is stale and must not overwrite what the user has since selected.
   const navigationId = useRef(0);
 
+  // Bumped whenever the branch locks or unlocks. A refresh that was started under an earlier
+  // value is dropped, so a slow response (or a "No branch is unlocked" rejection) arriving
+  // after Lock cannot put the previous branch's names back on screen.
+  const vaultEpoch = useRef(0);
+  useEffect(() => {
+    vaultEpoch.current += 1;
+  }, [unlocked]);
+
   const refreshNoteGraph = useCallback(async () => {
+    const epoch = vaultEpoch.current;
     try {
-      setNoteGraph(await window.driftleaf.notes.graph());
+      const graph = await window.driftleaf.notes.graph();
+      if (epoch === vaultEpoch.current) setNoteGraph(graph);
     } catch (err) {
+      if (epoch !== vaultEpoch.current) return;
       showToast(err instanceof Error ? err.message : "Could not update note links");
     }
   }, []);
@@ -290,14 +302,6 @@ export default function App() {
       throw error;
     }
   }), []);
-
-  // Bumped whenever the branch locks or unlocks. A refresh that was started under an earlier
-  // value is dropped, so a slow response (or a "No branch is unlocked" rejection) arriving
-  // after Lock cannot put the previous branch's names back on screen.
-  const vaultEpoch = useRef(0);
-  useEffect(() => {
-    vaultEpoch.current += 1;
-  }, [unlocked]);
 
   const refreshVaultState = useCallback(async () => {
     const epoch = vaultEpoch.current;
@@ -589,6 +593,7 @@ export default function App() {
       setSelectedFolder(note.folderPath);
       setContent(text);
       setSaveStatus("idle");
+      setShowList(false);
     } catch (err) {
       if (requestId === navigationId.current) {
         showToast(err instanceof Error ? err.message : "Failed to open note");
@@ -617,7 +622,7 @@ export default function App() {
   async function openCanvas() {
     if (!(await flushPendingWrites())) return;
     setGraphOpen(false);
-    setCanvasOpen((current) => !current);
+    setCanvasOpen(true);
     setSelectedNote(null);
     setSelectedDatabaseId(null);
   }
@@ -757,10 +762,15 @@ export default function App() {
     // "note not found" error or resurrect a file the user just asked to remove.
     if (saveTimer.current) clearTimeout(saveTimer.current);
     if (renameTimer.current) clearTimeout(renameTimer.current);
+    // Nothing may be typed into the note from here until it is off the screen: an edit to a
+    // note in Trash could never be saved, and would then block locking and closing.
+    document.body.inert = true;
     try {
       await window.driftleaf.notes.remove(selectedNote.id);
       draftWrites.remove(`note:${selectedNote.id}`);
       draftWrites.remove(`title:${selectedNote.id}`);
+      setSelectedNote(null);
+      setContent("");
       setNotes((prev) => prev.filter((n) => n.id !== selectedNote.id));
       // The backend drops a trashed note's canvas cards; mirror that here so the next
       // canvas edit does not send a card for a note that no longer exists.
@@ -774,12 +784,12 @@ export default function App() {
         })),
       }));
       setTrashCount((count) => count + 1);
-      await refreshNoteGraph();
-      setSelectedNote(null);
-      setContent("");
+      void refreshNoteGraph();
       showToast(`Moved "${selectedNote.title || "Untitled"}" to Trash.`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Failed to delete note");
+    } finally {
+      document.body.inert = false;
     }
   }
 
@@ -789,10 +799,20 @@ export default function App() {
   async function handleQuickCapture(text: string): Promise<boolean> {
     const firstLine = text.split("\n")[0].trim();
     const title = firstLine ? firstLine.slice(0, 60) : "Untitled";
-    draftWrites.set("quick-capture", async () => {
-      const meta = await window.driftleaf.notes.create("", title);
-      await window.driftleaf.notes.write(meta.id, text);
-      setNotes((prev) => [...prev, { ...meta, title }]);
+    // One draft per time the panel is opened: submitting again after a failure replaces that
+    // draft, while a later capture cannot overwrite one still waiting to be saved. The note
+    // is created once, however many attempts its text takes.
+    const capture = (captureDraft.current ??= { key: `quick-capture:${crypto.randomUUID()}`, id: null });
+    draftWrites.set(capture.key, async () => {
+      if (capture.id === null) {
+        const meta = await window.driftleaf.notes.create("", title);
+        capture.id = meta.id;
+        setNotes((prev) => [...prev, meta]);
+      } else {
+        await window.driftleaf.notes.rename(capture.id, title);
+        setNotes((prev) => prev.map((note) => (note.id === capture.id ? { ...note, title } : note)));
+      }
+      await window.driftleaf.notes.write(capture.id, text);
       void refreshNoteGraph();
     });
     try {
@@ -833,9 +853,9 @@ export default function App() {
   }
 
   async function handleImport() {
-    const paths = await window.driftleaf.vault.pickImportFiles();
-    if (!paths || paths.length === 0) return;
     try {
+      const paths = await window.driftleaf.vault.pickImportFiles();
+      if (!paths || paths.length === 0) return;
       await draftWrites.flush();
       const result = await window.driftleaf.notes.import(paths, selectedFolder);
       await refreshVaultState();
@@ -1011,6 +1031,8 @@ export default function App() {
   }
 
   async function handleMoveNote(id: string, targetFolder: string) {
+    // The reply carries the saved title, so a rename still waiting to be saved goes first.
+    if (!(await flushPendingWrites())) return;
     try {
       const meta = await window.driftleaf.notes.move(id, targetFolder);
       setNotes((prev) => prev.map((n) => (n.id === id ? meta : n)));
@@ -1051,6 +1073,8 @@ export default function App() {
 
   async function handleDeleteFolder(folderPath: string) {
     if (!(await flushPendingWrites())) return;
+    // As in handleDeleteNote: no edits to something that is on its way to Trash.
+    document.body.inert = true;
     try {
       const deletingSelectedDatabase = databases.some(
         (database) =>
@@ -1058,8 +1082,6 @@ export default function App() {
           (database.folderPath === folderPath || database.folderPath.startsWith(folderPath + "/")),
       );
       const deletedIds = await window.driftleaf.folders.delete(folderPath);
-      await refreshVaultState();
-      await refreshNoteGraph();
       if (deletingSelectedDatabase) setSelectedDatabaseId(null);
       if (deletedIds.includes(selectedNote?.id ?? "")) {
         setSelectedNote(null);
@@ -1068,8 +1090,12 @@ export default function App() {
       if (selectedFolder === folderPath || selectedFolder.startsWith(folderPath + "/")) {
         setSelectedFolder("");
       }
+      await refreshVaultState();
+      void refreshNoteGraph();
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Failed to delete folder");
+    } finally {
+      document.body.inert = false;
     }
   }
 
@@ -1142,6 +1168,9 @@ export default function App() {
       setVaultToolsOpen(false);
       setCommandPaletteOpen(false);
       setQuickCaptureOpen(false);
+      setQuickCaptureText("");
+      captureDraft.current = null;
+      setPdfPrint(null);
       setMoveNoteId(null);
     } catch (error) {
       showToast(error instanceof Error ? error.message : "Could not lock branch");
@@ -1192,11 +1221,11 @@ export default function App() {
       label: "Export open note to PDF…",
       run: () => void exportSelectedNotePdf(),
     },
-    { id: "note-graph", label: "Open note graph", run: () => void openGraph() },
+    { id: "note-graph", label: "Open note graph", run: () => { showMain(); void openGraph(); } },
     {
       id: "workspace-canvas",
       label: "Open workspace canvas",
-      run: () => { void openCanvas(); },
+      run: () => { showMain(); void openCanvas(); },
     },
     { id: "extensions", label: "Open extensions", run: () => void openExtensions() },
     { id: "open-trash", label: "Open Trash", run: () => setTrashOpen(true) },
@@ -1287,8 +1316,11 @@ export default function App() {
           }
         }}
         onOpenCanvas={() => {
-          showMain();
-          void openCanvas();
+          if (canvasOpen && !(compact && showList)) setCanvasOpen(false);
+          else {
+            showMain();
+            if (!canvasOpen) void openCanvas();
+          }
         }}
         onMoveNote={(id) => setMoveNoteId(id)}
         onRenameFolder={(old, next) => void handleRenameFolder(old, next)}
@@ -1446,6 +1478,7 @@ export default function App() {
         onClose={() => {
           setQuickCaptureOpen(false);
           setQuickCaptureText("");
+          captureDraft.current = null;
         }}
         initialText={quickCaptureText}
       />

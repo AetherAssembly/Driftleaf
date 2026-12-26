@@ -297,7 +297,10 @@ export function Sidebar({
         <Input
           placeholder="Search notes…"
           value={searchQuery}
-          onChange={(e) => onSearchChange(e.target.value)}
+          onChange={(e) => {
+            setKeyboardFocusedNoteIndex(null);
+            onSearchChange(e.target.value);
+          }}
           onKeyDown={handleSearchKeydown}
           aria-label="Search notes"
         />

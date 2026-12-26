@@ -178,16 +178,20 @@ function collectWikiLinks(
 
     const id = resolveWikiLink(target, notes);
     const resolvedTitle = id ? notes.find((note) => note.id === id)?.title : undefined;
-    const label = alias || resolvedTitle || target;
-    const labelStart = alias ? start + match[0].indexOf("|") + 1 : start + 2;
-    const labelEnd = labelStart + label.length;
+    // The part of the source left visible: the alias, or the target. A `Folder/Note` target
+    // shows only the note's title, as long as the text really ends with it.
+    const shown = alias ? match[3]! : match[1];
+    const shownStart = alias ? start + match[0].indexOf("|") + 1 : start + 2;
+    let labelStart = shownStart + shown.length - shown.trimStart().length;
+    const labelEnd = labelStart + shown.trim().length;
+    const title = resolvedTitle?.trim();
+    if (!alias && title && target.toLowerCase().endsWith(title.toLowerCase())) {
+      labelStart = labelEnd - title.length;
+    }
 
     if (overlapsSelection(view, start, end)) continue;
 
-    entries.push({ from: start, to: start + 2, deco: Decoration.replace({}) });
-    if (alias) {
-      entries.push({ from: start + 2, to: labelStart, deco: Decoration.replace({}) });
-    }
+    entries.push({ from: start, to: labelStart, deco: Decoration.replace({}) });
     entries.push({
       from: labelStart,
       to: labelEnd,
@@ -385,24 +389,18 @@ function buildDecorations(view: EditorView, refs: LivePreviewRefs): DecorationSe
     collectWikiLinks(view, from, to, codeRanges, embedRanges, notes, entries);
   }
 
-  entries.sort((a, b) => a.from - b.from || a.to - b.to);
-  const lineEntries = [...lineClasses.entries()].sort((a, b) => a[0] - b[0]);
-
-  const builder = new RangeSetBuilder<Decoration>();
-  let entryIndex = 0;
-  let lineIndex = 0;
-  while (entryIndex < entries.length || lineIndex < lineEntries.length) {
-    const nextEntry = entries[entryIndex];
-    const nextLine = lineEntries[lineIndex];
-    if (nextLine && (!nextEntry || nextLine[0] <= nextEntry.from)) {
-      builder.add(nextLine[0], nextLine[0], Decoration.line({ class: [...nextLine[1]].join(" ") }));
-      lineIndex++;
-    } else if (nextEntry) {
-      builder.add(nextEntry.from, nextEntry.to, nextEntry.deco);
-      entryIndex++;
-    }
-  }
-  return builder.finish();
+  // Sorted by CodeMirror itself: decorations that start at the same place (bold text that is
+  // all inline math, say) have an order of their own, and getting it wrong throws, which
+  // would turn the whole preview off. An empty mark, as in `[](url)`, is refused too.
+  return Decoration.set(
+    [
+      ...[...lineClasses].map(([from, classes]) =>
+        Decoration.line({ class: [...classes].join(" ") }).range(from),
+      ),
+      ...entries.filter((entry) => entry.from < entry.to).map((entry) => entry.deco.range(entry.from, entry.to)),
+    ],
+    true,
+  );
 }
 
 interface BlockPreviewState {
@@ -508,7 +506,12 @@ function blockPreviewExtension(refs: LivePreviewRefs): Extension {
         if (effect.is(blockPreviewFocusEffect)) focused = effect.value;
       }
       const selectionChanged = !transaction.startState.selection.eq(transaction.state.selection);
-      if (!transaction.docChanged && !selectionChanged && focused === value.focused) {
+      if (
+        !transaction.docChanged &&
+        !selectionChanged &&
+        focused === value.focused &&
+        syntaxTree(transaction.startState) === syntaxTree(transaction.state)
+      ) {
         return value;
       }
       return {
@@ -540,7 +543,9 @@ function createPlugin(refs: LivePreviewRefs) {
           update.docChanged ||
           update.viewportChanged ||
           update.selectionSet ||
-          update.focusChanged
+          update.focusChanged ||
+          // A long note is parsed in the background after it opens.
+          syntaxTree(update.startState) !== syntaxTree(update.state)
         ) {
           this.decorations = buildDecorations(update.view, refs);
         }

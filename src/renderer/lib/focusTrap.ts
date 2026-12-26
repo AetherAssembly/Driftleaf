@@ -32,6 +32,8 @@ export class FocusTrap {
       'button:not([disabled]):not([aria-hidden])',
       'input:not([disabled]):not([aria-hidden])',
       'textarea:not([disabled]):not([aria-hidden])',
+      'select:not([disabled]):not([aria-hidden])',
+      'a[href]:not([aria-hidden])',
       '[tabindex]:not([tabindex="-1"]):not([aria-hidden])',
       '[role="button"]:not([aria-disabled="true"])',
       '[role="menuitem"]:not([aria-disabled="true"])',
