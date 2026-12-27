@@ -369,18 +369,35 @@ test("failed unlock and failed session setup release the writer lock", async () 
     await assert.rejects(first.vault.unlock(directory, "wrong"), /Incorrect passphrase/);
     const broken = serviceHarness({
       settings: {
+        readSettings: async () => {
+          throw new Error("Settings are unreadable");
+        },
+        patchSettings: async () => ({}),
+      },
+    });
+    await assert.rejects(broken.vault.unlock(directory, "passphrase"), /unreadable/);
+    try {
+      await first.vault.unlock(directory, "passphrase");
+    } finally {
+      await first.vault.lock();
+    }
+  });
+});
+
+test("a branch opens even when the app settings cannot be saved", async () => {
+  await temporaryBranch(async (directory) => {
+    await vault.createVault(directory, "passphrase");
+    const service = serviceHarness({
+      settings: {
         readSettings: async () => ({ noteHistoryLimit: 10, trashRetentionDays: 30 }),
         patchSettings: async () => {
           throw new Error("Settings are read-only");
         },
       },
     });
-    await assert.rejects(broken.vault.unlock(directory, "passphrase"), /read-only/);
-    try {
-      await first.vault.unlock(directory, "passphrase");
-    } finally {
-      await first.vault.lock();
-    }
+    await service.vault.unlock(directory, "passphrase");
+    assert.ok(Array.isArray(await service.notes.list()));
+    await service.vault.lock();
   });
 });
 
@@ -849,6 +866,15 @@ test("markdown toolbar: bold wraps, unwraps, and opens an empty pair", () => {
   assert.equal(runFormat(bold, "say **«hi»** now"), "say «hi» now");
   assert.equal(runFormat(bold, "say «**hi**» now"), "say «hi» now");
   assert.equal(runFormat(bold, "say «» now"), "say **«»** now");
+});
+
+test("markdown toolbar: italic and bold in the same character do not undo each other", () => {
+  const italic = markdownFormat.toggleWrap("_");
+  assert.equal(runFormat(italic, "say _«hi»_ now"), "say «hi» now");
+  assert.equal(runFormat(italic, "say «_hi_» now"), "say «hi» now");
+  assert.equal(runFormat(italic, "say __«hi»__ now"), "say ___«hi»___ now");
+  assert.equal(runFormat(italic, "say ___«hi»___ now"), "say __«hi»__ now");
+  assert.equal(runFormat(italic, "say «__hi__» now"), "say _«__hi__»_ now");
 });
 
 test("markdown toolbar: line markers replace each other and toggle off", () => {

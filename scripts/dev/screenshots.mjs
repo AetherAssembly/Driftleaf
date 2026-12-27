@@ -314,6 +314,33 @@ try {
     if (!(await api.notes.list()).some((note) => note.title === "Research log")) throw new Error("Restore did not bring the note back");
   `);
 
+  // ---- 6. live preview: decorations that start at the same place, and links with a folder ----
+  await page(`
+    const meta = await api.notes.create("", "Formatting check");
+    await api.notes.write(meta.id, [
+      "Intro",
+      "",
+      "Bold maths **$x^2$** and an empty link [](https://example.com).",
+      "",
+      "See [[Projects/Field guide/Research log]] and [[ Research log ]].",
+      "",
+    ].join("\\n"));
+    await api.vault.lock();
+  `);
+  await navigate();
+  await page(`
+    (await until(() => [...document.querySelectorAll("button")].find((b) => label(b) === "Reopen branch"), "the reopen button")).click();
+    setValue(await until(() => document.querySelector("input[type=password]"), "the passphrase field"), ${JSON.stringify(PASSPHRASE)});
+    button("Unlock").click();
+    await until(() => document.querySelector(".sidebar"), "the unlocked workspace", 30000);
+    (await until(() => [...document.querySelectorAll(".sidebar button")].find((b) => b.textContent.trim() === "Formatting check"), "the note in the sidebar")).click();
+    await until(() => document.querySelector(".cm-content")?.textContent.includes("Intro"), "the note to open");
+    document.activeElement?.blur();
+    await until(() => document.querySelector(".cm-content .katex"), "maths inside bold text to render");
+    const links = [...document.querySelectorAll(".cm-wikilink")].map((link) => link.textContent);
+    if (links.join("|") !== "Research log|Research log") throw new Error("Unexpected link text: " + JSON.stringify(links));
+  `);
+
   console.log("All UI steps passed.");
 } catch (error) {
   failed = true;
