@@ -3,7 +3,7 @@
 %global debug_package %{nil}
 
 Name:           driftleaf
-Version:        0.9.2
+Version:        0.9.3
 Release:        1%{?dist}
 Summary:        A local-first encrypted notes, graph, and database app
 License:        AGPL-3.0-or-later
@@ -84,6 +84,23 @@ install -Dm644 %{_builddir}/LICENSE %{buildroot}%{_datadir}/licenses/%{name}/LIC
 %{_datadir}/icons/hicolor/256x256@2/apps/driftleaf.png
 
 %changelog
+* Sat Dec 26 2026 AetherAssembly <support@aetherassembly.org> - 0.9.3-1
+- Fix CSV and JSON table imports failing on non-English text, and show import
+  errors instead of dropping them.
+- Fix notes losing their live formatting when bold text surrounds inline math
+  or an image, cut-off folder links, and long notes formatted only partway.
+- Fix edits made while a note was being deleted blocking locking and closing,
+  and failed quick captures creating a second note when retried.
+- Clean up after a branch that fails partway through creation, and open
+  branches even when app settings cannot be saved.
+- Fix canvas card dropping, graph node clicks, off-screen right-click menus,
+  and the Italic button changing bold text.
+- Stop update checks hanging on a stalled connection, and stop slow update
+  downloads being cut off after a minute.
+- Allow extensions with long non-English names, and keep the extension on
+  exported files with long names.
+- Speed up linking note titles for the graph in large branches.
+
 * Mon Dec 21 2026 AetherAssembly <support@aetherassembly.org> - 0.9.2-1
 - Add a Move to picker on database board cards, so a card can change columns
   without switching to the Table view.

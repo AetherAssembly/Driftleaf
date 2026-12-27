@@ -908,7 +908,7 @@ dependencies = [
 
 [[package]]
 name = "driftleaf"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "driftleaf-core",
  "reqwest",
@@ -928,7 +928,7 @@ dependencies = [
 
 [[package]]
 name = "driftleaf-core"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "aes",
  "aes-gcm",
