@@ -4,6 +4,43 @@ All notable changes to this project will be documented in this file.
 
 The format is based on Keep a Changelog and this project uses semantic versioning.
 
+## [0.9.3] - 2026-12-26
+
+### Fixed
+
+- Importing a CSV or JSON table with non-English text could fail outright and leave later
+  changes to the branch index unsaved until the app was restarted.
+- A note with bold text around inline math or an image lost all of its live formatting,
+  and links written as `[[Folder/Note]]` showed cut-off text. Long notes are now formatted
+  all the way down as soon as they finish loading.
+- Typing in a note while it was being deleted could leave an edit that never saved and
+  then blocked locking and closing.
+- A quick capture that failed to save no longer creates a second note when retried, and is
+  not replaced by the next capture.
+- Creating a branch that fails partway no longer leaves a folder that can be neither
+  opened nor created over. A branch also opens when app settings cannot be saved.
+- The start screen shows an error when a folder cannot be opened, and import errors are
+  shown instead of being dropped.
+- The canvas button returns to an open canvas on a phone instead of closing it. Canvas
+  cards stay under the pointer when dropped, clicking a graph node works if the mouse
+  moves slightly, and right-click menus stay on screen.
+- The Italic button no longer turns `__bold__` into italic.
+- Extensions with long names in non-English text can be installed, and locking a branch
+  on Android also closes an extension that was still opening.
+- Exported files with long names keep their extension.
+- Update checks no longer hang on a stalled connection, and slow update downloads are not
+  cut off after a minute.
+- On Android, importing several files with the same name keeps all of them, shared text is
+  not captured again when the app is reopened, and changing the display size no longer
+  restarts the app.
+
+### Changed
+
+- Linking note titles for the graph is faster in large branches.
+- The development guide explains how to build Driftleaf without a GitHub token.
+- Arch Linux has a second package, `driftleaf`, that compiles the release on your machine
+  instead of installing the prebuilt one. Both list `libgcc`, which replaces `gcc-libs`.
+
 ## [0.9.2] - 2026-12-21
 
 ### Added

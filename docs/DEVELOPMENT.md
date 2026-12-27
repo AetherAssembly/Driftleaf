@@ -35,25 +35,25 @@ Everything you need to build, test, and package Driftleaf locally.
 #### **Arch Linux**
 
 ```bash
-sudo pacman -S --needed webkit2gtk-4.1 gtk3 libappindicator-gtk3 librsvg rust
+sudo pacman -S --needed webkit2gtk-4.1 gtk3 libappindicator-gtk3 libgcc librsvg rust nodejs npm
 ```
 
 #### **Debian/Ubuntu**
 
 ```bash
-sudo apt-get install libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf build-essential
+sudo apt-get install libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf build-essential libgcc-s1
 ```
 
 #### **Fedora/RHEL/CentOS**
 
 ```bash
-sudo dnf install webkit2gtk4.1-devel gtk3-devel libappindicator-gtk3-devel librsvg2-devel rpm-build
+sudo dnf install webkit2gtk4.1-devel gtk3-devel libappindicator-gtk3-devel librsvg2-devel rpm-build libgcc
 ```
 
 #### **openSUSE**
 
 ```bash
-sudo zypper install webkit2gtk3-devel gtk3-devel libappindicator3-devel librsvg-devel
+sudo zypper install webkit2gtk3-devel gtk3-devel libappindicator3-devel librsvg-devel libgcc
 ```
 
 Install Rust itself from [rustup.rs](https://rustup.rs/) on any platform, including Windows and macOS.
@@ -122,6 +122,36 @@ npx tauri dev
 
 **⚠️ Note: Never commit this `.npmrc` file to a public Git repository, as it contains your secret token!**
 
+### Building without a GitHub token
+
+The token is only needed for `@aetherAssembly/ui`.
+
+**Its source is public, so you can build that one package yourself instead.**
+
+### From the Driftleaf folder, on Linux or macOS
+
+```sh
+# The UI library's source, at the version package-lock.json names
+git clone --depth 1 --branch v1.0.5 https://github.com/AetherAssembly/aether-packages ../aether-packages
+
+# Install everything else from the public npm registry
+npm pkg delete "dependencies.@aetherAssembly/ui"
+npm install
+
+# Build the UI library and put it where npm would have
+ln -s "$PWD/node_modules" ../aether-packages/node_modules
+npx tsc -p ../aether-packages/packages/ui/tsconfig.json
+mkdir -p node_modules/@aetherAssembly
+cp -r ../aether-packages/packages/ui node_modules/@aetherAssembly/ui
+
+# Undo the temporary change to the dependency list
+git restore package.json package-lock.json
+```
+
+`git restore` also discards any other uncommitted edits to those two files. A later
+`npm install` or `npm ci` asks for the token again, so repeat these steps when
+dependencies change.
+
 ### Common Commands
 
 | Command | Description |
@@ -147,7 +177,8 @@ backend. Never point it at a real branch. See the comment at the top of
 [scripts/dev/web-harness.mjs](../scripts/dev/web-harness.mjs).
 
 `npm run test:ui` drives that same setup in headless Firefox from "create a branch" through
-writing, attaching, deleting, and restoring, and fails if any step misbehaves. It also
+writing, attaching, deleting, and restoring, then checks that the live preview formats
+math inside bold text and folder-qualified links. It fails if any step misbehaves. It also
 writes the product screenshots used by the README and website to `docs/screenshots/`
 (pass another directory as an argument to leave those untouched). It needs Firefox on
 `PATH`, or `FIREFOX=/path/to/firefox`. Because it renders with Firefox's engine rather
@@ -157,12 +188,12 @@ packaged build; it does not replace one.
 ### Debugging the Node Reference Search
 
 ```sh
-export DEBUG_SEARCH=1
-npx tauri dev
+node --experimental-strip-types --loader ./scripts/tests/typescript-loader.mjs scripts/perf/search-benchmark.mjs
 ```
 
-This enables timing output in the Node reference implementation used by its scripts; it
-does not instrument the Rust backend used by the desktop app.
+This prints `[search]` timings from the Node reference implementation, using generated
+branches of several sizes. It does not instrument the Rust backend used by the desktop
+app, and setting `DEBUG_SEARCH` for `npx tauri dev` or `npm run dev:web` prints nothing.
 
 ---
 
@@ -197,9 +228,20 @@ Add the checkpoint's changes to `[Unreleased]` in `CHANGELOG.md` and the RPM spe
 changelog. The tag-triggered `release.yml` workflow uses the same script (with
 `--allow-same`) to set the real release version before packaging.
 
-The script does **not** touch the Arch package files in `docs/packaging/aur/`
-(`PKGBUILD` and `.SRCINFO`). They point at the published `.deb` and carry its checksum, so
-update them by hand after a release's assets exist, not at version-bump time.
+The script does **not** touch the Arch packages in `docs/packaging/aur/`. Each has its own
+folder holding a `PKGBUILD` and `.SRCINFO`:
+
+| Folder | What it does | Update it |
+| ------ | ------------ | --------- |
+| `driftleaf-bin/` | Installs the published `.deb` | After the release's assets exist |
+| `driftleaf/` | Compiles the release tag on the user's machine | After the tag is pushed |
+
+In each folder, set `pkgver`, reset `pkgrel` to 1, then run `updpkgsums` (from
+`pacman-contrib`) and `makepkg --printsrcinfo > .SRCINFO`. In `driftleaf/`, `_uiver` must
+match the `@aetherAssembly/ui` version in `package-lock.json`; the build stops with a
+message if it does not.
+Name GCC's runtime library as `libgcc`, not `gcc-libs`, which
+[Arch is removing](https://archlinux.org/news/gcc-libs-to-be-replaced-by-libgcc-libstdc-etc-by-next-gcc-release/).
 
 ### Adding a backend command
 
@@ -317,13 +359,15 @@ default) tells the user about new releases with a link. The F-Droid listing text
 
 ### Runtime Dependencies (Declared in Package Metadata)
 
-These are automatically added to your package's dependency list but good to know for testing:
+The first three are added to the `.deb` and `.rpm` dependency lists automatically. The GCC
+runtime is already present on almost every system, but the Arch package lists it:
 
 | Component | Debian/Ubuntu | Fedora/RPM | Arch |
 | --------- | ------------- | ---------- | ---- |
 | WebKitGTK | `libwebkit2gtk-4.1-0` | `webkit2gtk4.1` | `webkit2gtk-4.1` |
 | GTK3 | `libgtk-3-0` | `gtk3` | `gtk3` |
 | App Indicators | `libappindicator3-1` | `libappindicator-gtk3` | `libappindicator-gtk3` |
+| GCC runtime | `libgcc-s1` | `libgcc` | `libgcc` |
 
 > **AppImage Exception:** Most dependencies are bundled inside the AppImage. However, FUSE3 may be required at runtime on some distributions (`sudo apt install libfuse2` for legacy support).
 

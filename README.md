@@ -162,7 +162,7 @@ Want to help develop Driftleaf or build it yourself? Take a look at [DEVELOPMENT
 
 **Setup:**
 
-One dependency, `@aetherAssembly/ui`, is published to GitHub Packages, which requires a GitHub personal access token (classic, with only the `read:packages` scope) even for public packages. Every other dependency comes from the public npm registry.
+One dependency, `@aetherAssembly/ui`, is published to GitHub Packages, which requires a GitHub personal access token (classic, with only the `read:packages` scope) even for public packages. Every other dependency comes from the public npm registry. To build without a token, see [Building without a GitHub token](docs/DEVELOPMENT.md#building-without-a-github-token).
 
 ```sh
 # ~/.npmrc (once, not per-project)
@@ -173,7 +173,7 @@ Then:
 
 ```sh
 npm install
-npm run dev        # launch the app in development mode
+npx tauri dev      # launch the app in development mode
 npm run build      # typecheck + build bundles (no packaging)
 npm run lint       # run eslint
 npm run typecheck  # run tsc --noEmit
@@ -182,11 +182,10 @@ npm run typecheck  # run tsc --noEmit
 **Debugging search performance:**
 
 ```sh
-export DEBUG_SEARCH=1
-npm run dev
+node --experimental-strip-types --loader ./scripts/tests/typescript-loader.mjs scripts/perf/search-benchmark.mjs
 ```
 
-Open DevTools (Ctrl+Shift+I or Cmd+Opt+I) and search for `[search]` in the console. See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#debugging-search-performance) for details.
+This times indexing and searching generated branches with the Node reference implementation. It does not measure the Rust backend the app uses. See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#debugging-the-node-reference-search) for details.
 
 **Packaging for distribution:**
 

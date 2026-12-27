@@ -52,7 +52,7 @@ Enable the Driftleaf COPR repository:
 
 ```sh
 
-sudo dnf copr enable aster1630/driftleaf
+sudo dnf copr enable aster1630/Driftleaf
 
 # then install
 sudo dnf install driftleaf
@@ -109,8 +109,19 @@ paru -S driftleaf-bin
 # or: yay -S driftleaf-bin
 ```
 
-Its `PKGBUILD` is maintained at `docs/packaging/aur/` in this repository. The AppImage
-also works on Arch Linux if you'd rather not use an AUR helper.
+`driftleaf-bin` installs the prebuilt release. To compile the same version on your own
+machine instead, use the source package in this repository. It needs no GitHub token:
+
+```sh
+git clone --depth 1 https://github.com/AetherAssembly/Driftleaf
+cd Driftleaf/docs/packaging/aur/driftleaf
+makepkg -si
+```
+
+The two packages install the same files and replace each other. Compiling takes several
+minutes and needs a few gigabytes of disk space. Both `PKGBUILD`s are maintained in
+`docs/packaging/aur/`. The AppImage also works on Arch Linux if you'd rather not use
+either.
 
 ### Verify a download
 
@@ -145,7 +156,7 @@ download, select **More info**, then **Run anyway**.
 
 ## Android
 
-The Android app is in testing. When a release includes it, the asset ending in
+The Android app is in testing, starting with release 0.9.2. The release asset ending in
 `_android.apk` runs on Android 7.0 and newer, on ARM phones and tablets and on
 x86_64 emulators.
 
