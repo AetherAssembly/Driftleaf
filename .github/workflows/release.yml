@@ -530,7 +530,7 @@ jobs:
               "- **Debian / Ubuntu / Raspberry Pi OS (apt):** `sudo apt update && sudo apt upgrade driftleaf`",
               "- **Fedora / RHEL / CentOS Stream / Rocky / Alma (COPR):** `sudo dnf upgrade driftleaf`",
               "- **openSUSE (OBS):** `sudo zypper update driftleaf`",
-              "- **Arch (AUR):** `paru -S driftleaf-bin` or `yay -S driftleaf-bin`",
+              "- **Arch (AUR):** `paru -S driftleaf-bin` or `yay -S driftleaf-bin` for the prebuilt package, or `paru -S driftleaf` or `yay -S driftleaf` to compile it on your machine. Install one or the other, not both.",
               "- **Arch (AppImage):** download the appropriate `.AppImage` attached below, make it executable, and run it directly.",
               "",
               "**First install or using AppImage?** Grab your build from the table above.",
