@@ -564,7 +564,7 @@ jobs:
           parts += [
               "---", "",
               "### Full changelog", "",
-              f"<!-- {compare_link} -->",
+              compare_link,
           ]
 
           Path('release-body.md').write_text('\n'.join(parts))
