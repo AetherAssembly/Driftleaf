@@ -312,13 +312,22 @@ async fn pick_import_files(
     let Some(files) = picked else { return Ok(None) };
     #[cfg(mobile)]
     let paths: Vec<String> = {
-        let work = android_files::work_dir(&app, "incoming")?;
+        // A folder per file: each copy keeps its display name (it becomes the note's title),
+        // and files picked from different folders can share one.
+        let mut works = Vec::new();
         let mut paths = Vec::new();
         for file in files {
-            match android_files::local_copy(&app, file, &work).await {
+            let copied = match android_files::work_dir(&app, "incoming") {
+                Ok(work) => {
+                    works.push(work.clone());
+                    android_files::local_copy(&app, file, &work).await
+                }
+                Err(error) => Err(error),
+            };
+            match copied {
                 Ok(path) => paths.push(path.to_string_lossy().into_owned()),
                 Err(error) => {
-                    android_files::remove_work_dir(&work);
+                    works.iter().for_each(|work| android_files::remove_work_dir(work));
                     return Err(error);
                 }
             }
@@ -537,8 +546,13 @@ async fn install_extension(
 // databases.export's content (the encrypted data, decrypted) comes from the backend; the save
 // dialog and the file write both happen here since by this point the content is already
 // plaintext and Rust needs no vault access to write it to disk.
+//
+// File systems limit a name to 255 bytes, not characters. This stops short of that, leaving
+// room for an extension or a temporary-file suffix, and keeps the name's own extension.
+const MAX_FILENAME_COMPONENT_BYTES: usize = 180;
+
 fn sanitize_filename_component(value: &str) -> String {
-    value
+    let safe: String = value
         .chars()
         .map(|c| {
             if "<>:\"/\\|?*".contains(c) || (c as u32) < 0x20 {
@@ -547,8 +561,20 @@ fn sanitize_filename_component(value: &str) -> String {
                 c
             }
         })
-        .take(100)
-        .collect()
+        .collect();
+    if safe.len() <= MAX_FILENAME_COMPONENT_BYTES {
+        return safe;
+    }
+    let extension = safe
+        .rfind('.')
+        .map(|dot| &safe[dot..])
+        .filter(|extension| extension.len() <= 16 && !extension.contains(' '))
+        .unwrap_or("");
+    let mut end = MAX_FILENAME_COMPONENT_BYTES - extension.len();
+    while !safe.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{extension}", &safe[..end])
 }
 
 #[tauri::command]
@@ -1091,6 +1117,17 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_file_names_fit_the_file_system_and_keep_their_extension() {
+        assert_eq!(sanitize_filename_component("a/b:c.png"), "a-b-c.png");
+        for stem in ["a".repeat(300), "写".repeat(200), "é".repeat(151)] {
+            let name = sanitize_filename_component(&format!("{stem}.png"));
+            assert!(name.len() <= MAX_FILENAME_COMPONENT_BYTES, "{}", name.len());
+            assert!(name.ends_with(".png"), "{name}");
+        }
+        assert_eq!(sanitize_filename_component(&"a".repeat(300)).len(), MAX_FILENAME_COMPONENT_BYTES);
+    }
 
     fn flush_state() -> FlushState {
         FlushState {

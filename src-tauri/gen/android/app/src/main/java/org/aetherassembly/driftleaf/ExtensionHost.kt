@@ -93,7 +93,11 @@ class ExtensionHostPlugin(private val activity: Activity) : Plugin(activity) {
   // Locking the branch closes every extension, as it does on the desktop.
   @Command
   fun closeAll(invoke: Invoke) {
-    val open = synchronized(ExtensionSessions) { ExtensionSessions.sessions.values.mapNotNull { it.activity } }
+    val open = synchronized(ExtensionSessions) {
+      // One whose screen has not been created yet is dropped, so that screen closes itself.
+      ExtensionSessions.sessions.values.removeAll { it.activity == null }
+      ExtensionSessions.sessions.values.mapNotNull { it.activity }
+    }
     activity.runOnUiThread { open.forEach { it.finish() } }
     invoke.resolve()
   }

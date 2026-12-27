@@ -70,11 +70,12 @@ fn extract_tag(item_xml: &str, tag: &str) -> Option<String> {
 }
 
 fn unescape_xml_entities(text: &str) -> String {
-    text.replace("&amp;", "&")
-        .replace("&lt;", "<")
+    // `&amp;` last: replaced first, `&amp;lt;` (the text "&lt;") would be decoded twice.
+    text.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&apos;", "'")
+        .replace("&amp;", "&")
 }
 
 pub struct Announcements {
@@ -150,6 +151,12 @@ pub async fn announcement_check(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xml_entities_are_decoded_once() {
+        assert_eq!(unescape_xml_entities("Q&amp;A &lt;b&gt;"), "Q&A <b>");
+        assert_eq!(unescape_xml_entities("write &amp;lt; for &lt;"), "write &lt; for <");
+    }
 
     #[test]
     fn parses_the_single_most_recent_item_only() {

@@ -27,7 +27,10 @@ struct GithubRelease {
 async fn fetch_latest_stable_release() -> Result<GithubRelease, String> {
     let url =
         format!("https://api.github.com/repos/{RELEASES_OWNER}/{RELEASES_REPO}/releases?per_page=10");
+    // Without a limit, a stalled connection would hold the operation lock and leave
+    // "Checking for updates…" on screen until the app is restarted.
     let releases: Vec<GithubRelease> = crate::http_client()
+        .timeout(Duration::from_secs(20))
         .build()
         .map_err(|e| e.to_string())?
         .get(&url)
@@ -275,7 +278,7 @@ pub async fn update_download(
     if !state.enabled {
         return Err("Automatic updates are not configured".into());
     }
-    let update = state
+    let mut update = state
         .candidate
         .lock()
         .await
@@ -284,6 +287,9 @@ pub async fn update_download(
     if update.download_url.scheme() != "https" {
         return Err("Update downloads must use HTTPS".into());
     }
+    // The candidate carries the check's 60 second limit, which covers a whole request: far too
+    // short for downloading an installer on a slow connection.
+    update.timeout = Some(Duration::from_secs(60 * 60));
     state.publish(&app, "downloading", "Downloading and verifying update…");
     match update.download(|_, _| {}, || {}).await {
         Ok(bytes) => {
