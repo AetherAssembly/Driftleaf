@@ -1,0 +1,32 @@
+pkgbase = driftleaf
+	pkgdesc = A local-first encrypted notes, graph, and database app
+	pkgver = 0.9.2
+	pkgrel = 1
+	url = https://github.com/AetherAssembly/Driftleaf
+	arch = x86_64
+	arch = aarch64
+	license = AGPL-3.0-or-later
+	makedepends = cargo
+	makedepends = cmake
+	makedepends = git
+	makedepends = nodejs
+	makedepends = npm
+	depends = cairo
+	depends = dbus
+	depends = gdk-pixbuf2
+	depends = glib2
+	depends = glibc
+	depends = gstreamer
+	depends = gtk3
+	depends = hicolor-icon-theme
+	depends = libappindicator-gtk3
+	depends = libgcc
+	depends = libsoup3
+	depends = webkit2gtk-4.1
+	options = !lto
+	source = driftleaf::git+https://github.com/AetherAssembly/Driftleaf.git#tag=v0.9.2
+	source = aether-packages::git+https://github.com/AetherAssembly/aether-packages.git#tag=v1.0.5
+	sha256sums = 4b82767dd12e5c20e811cc3949d6aacc69cc02e8e8dc365efa93e62005d46c86
+	sha256sums = 410949741ca2cf0ab3b4a92ff8255d1a096bbb49e276e264636153df6993e1c6
+
+pkgname = driftleaf
