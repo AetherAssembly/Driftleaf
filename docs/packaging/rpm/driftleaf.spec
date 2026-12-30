@@ -3,7 +3,7 @@
 %global debug_package %{nil}
 
 Name:           driftleaf
-Version:        0.9.3
+Version:        0.9.4
 Release:        1%{?dist}
 Summary:        A local-first encrypted notes, graph, and database app
 License:        AGPL-3.0-or-later
@@ -84,6 +84,10 @@ install -Dm644 %{_builddir}/LICENSE %{buildroot}%{_datadir}/licenses/%{name}/LIC
 %{_datadir}/icons/hicolor/256x256@2/apps/driftleaf.png
 
 %changelog
+* Wed Dec 30 2026 AetherAssembly <support@aetherassembly.org> - 0.9.4-1
+- Fit the Diagnostics and Branch Health window to narrow screens instead of
+  cutting it off partway down.
+
 * Sat Dec 26 2026 AetherAssembly <support@aetherassembly.org> - 0.9.3-1
 - Fix CSV and JSON table imports failing on non-English text, and show import
   errors instead of dropping them.

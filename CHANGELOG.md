@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on Keep a Changelog and this project uses semantic versioning.
 
+## [0.9.4] - 2026-12-30
+
+### Fixed
+
+- On a phone, the Diagnostics & Branch Health page fills the screen instead of being cut
+  off partway down.
+- Diagnostics shows the Android version, and leaves out the display server and desktop
+  details that only apply to Linux and macOS.
+
 ## [0.9.3] - 2026-12-26
 
 ### Fixed
