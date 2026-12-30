@@ -87,6 +87,7 @@ install -Dm644 %{_builddir}/LICENSE %{buildroot}%{_datadir}/licenses/%{name}/LIC
 * Wed Dec 30 2026 AetherAssembly <support@aetherassembly.org> - 0.9.4-1
 - Fit the Diagnostics and Branch Health window to narrow screens instead of
   cutting it off partway down.
+- Update bundled libraries.
 
 * Sat Dec 26 2026 AetherAssembly <support@aetherassembly.org> - 0.9.3-1
 - Fix CSV and JSON table imports failing on non-English text, and show import

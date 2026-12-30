@@ -243,6 +243,27 @@ message if it does not.
 Name GCC's runtime library as `libgcc`, not `gcc-libs`, which
 [Arch is removing](https://archlinux.org/news/gcc-libs-to-be-replaced-by-libgcc-libstdc-etc-by-next-gcc-release/).
 
+### Updating dependencies
+
+npm has one lockfile. Cargo has two, because `src-tauri` and `crates/driftleaf-core` are
+separate projects, so update both:
+
+```sh
+npm update
+cargo update --manifest-path src-tauri/Cargo.toml
+cargo update --manifest-path crates/driftleaf-core/Cargo.toml
+```
+
+These stay within the version ranges in `package.json` and `Cargo.toml`. Add
+`--dry-run --verbose` to a `cargo update` to preview it and list the crates it holds back.
+For a breaking upgrade, change the version in the manifest yourself, one package at a time.
+Avoid `npm audit fix --force`, which can downgrade a package to clear a warning.
+
+Keep `tauri` and the `@tauri-apps/api` and `@tauri-apps/cli` packages on the same minor
+version, and each Tauri plugin in step with its npm package. Afterwards, run
+`npm run lint`, `npm test`, `npm run test:rust-compat`, and
+`cargo test --manifest-path src-tauri/Cargo.toml`.
+
 ### Adding a backend command
 
 A command the renderer calls must exist in three places: the Rust handler in

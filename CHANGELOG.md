@@ -13,6 +13,11 @@ The format is based on Keep a Changelog and this project uses semantic versionin
 - Diagnostics shows the Android version, and leaves out the display server and desktop
   details that only apply to Linux and macOS.
 
+### Changed
+
+- Updated bundled libraries, including KaTeX 0.19.6, DOMPurify 3.5.2, Marked 18.4.5, and
+  quick-xml 0.43.
+
 ## [0.9.3] - 2026-12-26
 
 ### Fixed

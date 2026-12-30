@@ -147,7 +147,7 @@ After copying, verify the backup from **Settings → Diagnostics & Branch Health
 
 The same Settings screen can run a health check on the currently open branch. It checks branch metadata, manifest consistency, encrypted note and database integrity, recoverable unindexed files, leftover temporary writes, and search-index coverage. It reports issues without attempting repairs. Unlock-time reconciliation repairs supported note manifest/file mismatches and, if the manifest is missing or unreadable, rebuilds database entries from encrypted headers. If a repair cannot be saved (for example on a read-only or full drive), the branch still opens as long as it has a manifest file, and the repair is tried again at the next unlock. A database file missing from an otherwise valid manifest is reported as unindexed and is not automatically added.
 
-**Copy Diagnostics** in that screen copies the Driftleaf version, operating system and version, architecture, backend runtime, and active theme. On non-Windows systems, it also includes display-server and desktop/compositor fields. It does not include branch paths, note contents, or passphrases.
+**Copy Diagnostics** in that screen copies the Driftleaf version, operating system and version, architecture, backend runtime, and active theme. On Linux and macOS, it also includes display-server and desktop/compositor fields. It does not include branch paths, note contents, or passphrases.
 
 The branch is just a folder — a backup can also be made manually by copying `my-vault/` (including the hidden `.driftleaf/` directory) to an external drive or another machine.
 
