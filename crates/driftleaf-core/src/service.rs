@@ -200,6 +200,24 @@ fn os_release() -> String {
             return format!("{}.{}.{}", info.major, info.minor, info.build);
         }
     }
+    // Apps may not read the kernel release on Android, and the Android version is what a bug
+    // report needs.
+    #[cfg(target_os = "android")]
+    {
+        use std::ffi::{c_char, c_int, CStr};
+
+        unsafe extern "C" {
+            fn __system_property_get(name: *const c_char, value: *mut c_char) -> c_int;
+        }
+
+        // PROP_VALUE_MAX in <sys/system_properties.h>, including the closing NUL.
+        let mut value: [c_char; 92] = [0; 92];
+        let length =
+            unsafe { __system_property_get(c"ro.build.version.release".as_ptr(), value.as_mut_ptr()) };
+        if length > 0 {
+            return unsafe { CStr::from_ptr(value.as_ptr()) }.to_string_lossy().into_owned();
+        }
+    }
     if cfg!(target_os = "linux") {
         if let Ok(release) = fs::read_to_string("/proc/sys/kernel/osrelease") {
             return release.trim().to_string();

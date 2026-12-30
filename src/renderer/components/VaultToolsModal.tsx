@@ -37,8 +37,9 @@ function diagnosticEntries(
 ): Array<[string, string]> {
   const activeTheme =
     theme === "system" ? `${document.documentElement.dataset.theme ?? "light"} (System)` : theme;
-  const isWindows = diagnostics.platform === "win32";
-  const environmentEntries: Array<[string, string]> = isWindows
+  // Windows and Android have one fixed display system, and a version that names the release.
+  const systemName = { win32: "Windows", android: "Android" }[diagnostics.platform];
+  const environmentEntries: Array<[string, string]> = systemName
     ? []
     : [
         ["Display server", diagnostics.displayServer],
@@ -49,8 +50,8 @@ function diagnosticEntries(
   return [
     ["Driftleaf", diagnostics.version],
     [
-      isWindows ? "Windows version" : "Operating system",
-      isWindows ? osRelease : `${diagnostics.platform} ${osRelease}`,
+      systemName ? `${systemName} version` : "Operating system",
+      systemName ? osRelease : `${diagnostics.platform} ${osRelease}`,
     ],
     ["Architecture", diagnostics.architecture],
     ...environmentEntries,

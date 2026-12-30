@@ -341,6 +341,26 @@ try {
     if (links.join("|") !== "Research log|Research log") throw new Error("Unexpected link text: " + JSON.stringify(links));
   `);
 
+  // ---- 7. Diagnostics on a phone: fills the screen, scrolls once, no desktop-only rows ----
+  await bidi.send("browsingContext.setViewport", { context, viewport: { width: 390, height: 830 } });
+  await page(`
+    const real = await api.diagnostics.read();
+    api.diagnostics.read = async () => ({ ...real, platform: "android", osRelease: "17" });
+    document.querySelector(".main__back")?.click();
+    await sleep(200);
+    button("Open settings").click();
+    await sleep(200);
+    [...document.querySelectorAll(".settings__nav-item")].find((b) => b.textContent.startsWith("Branch")).click();
+    (await until(() => [...document.querySelectorAll("button")].find((b) => label(b) === "Open tools"), "the tools button")).click();
+    const list = await until(() => document.querySelector("dialog[open] .tools-modal__diagnostics"), "the diagnostics list");
+    const rows = [...list.querySelectorAll("dt")].map((row) => row.textContent);
+    if (!rows.includes("Android version") || rows.includes("Display server")) {
+      throw new Error("Unexpected Android diagnostics: " + JSON.stringify(rows));
+    }
+    const tools = document.querySelector("dialog[open] .tools-modal");
+    if (tools.scrollHeight > tools.clientHeight + 1) throw new Error("The tools list is cut off on a phone");
+  `);
+
   console.log("All UI steps passed.");
 } catch (error) {
   failed = true;

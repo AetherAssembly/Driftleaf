@@ -3301,6 +3301,13 @@ body {
     flex: 1 1 auto;
     overflow-y: auto;
   }
+
+  /* The dialog body scrolls; a second, shorter scroll area inside it would leave the bottom
+     of the screen empty. */
+  .tools-modal {
+    max-height: none;
+    overflow: visible;
+  }
 }
 
 /* Touch screens: larger targets, and long-press opens Driftleaf's own menus rather than
